@@ -1,0 +1,13 @@
+{
+  "patches": [
+    {
+      "name": "Custom Scheduled Messages",
+      "description": "Independent offline scheduled messages (max 500, dark mode, edit, avatars/nicknames, multi-select from Menu tab, circular clock) running alongside HushMessenger.",
+      "compatiblePackages": {
+        "com.facebook.orca": null
+      },
+      "use": true,
+      "dependencies": []
+    }
+  ]
+}
