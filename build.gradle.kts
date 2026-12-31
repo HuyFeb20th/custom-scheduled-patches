@@ -1,6 +1,6 @@
 plugins {
-    alias(libs.plugins.android.library) apply false
-    alias(libs.plugins.kotlin.jvm) apply false
+    id("com.android.library") version "8.7.3" apply false
+    kotlin("jvm") version "2.0.21" apply false
 }
 
 allprojects {

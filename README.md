@@ -17,7 +17,7 @@ Dự án Morphe Patch độc lập chạy song song với `sysadmindoc/hushmesse
 6. Chọn nhiều người/nhóm (chỉ khi mở từ Tab Menu) + `TimePickerDialog` chế độ đồng hồ tròn với 2 nút Ngày & Giờ trên cùng 1 hàng.
 
 ## Cách build `.mpp` bằng GitHub Actions & thêm vào Morphe Manager
-1. Tạo repository mới trên GitHub và push toàn bộ thư mục này lên nhánh `main`.
+1. Tạo repository mới trên GitHub và push toàn bộ thư mục này lên nhánh `main` (không cần copy thủ công `gradlew`, workflow đã tự cài Gradle 8.11.1).
 2. Vào **Actions → Build and Release Morphe Patch (.mpp) → Run workflow** (hoặc đẩy tag `git tag v1.0.0 && git push --tags`).
 3. Chờ workflow chạy xong, mục **Releases** sẽ tự tạo bản phát hành chứa `custom-scheduled-patches.mpp` và `patches-list.json`.
 4. Mở **Morphe Manager → Settings → Patch Sources → Add source**, dán URL GitHub repo của bạn (dạng `https://github.com/<user>/<repo>`).
