@@ -117,6 +117,27 @@ internal object ComponentFactoryActivityFingerprint : Fingerprint(
     }
 )
 
+internal object NativeSendsReadyFingerprint : Fingerprint(
+    definingClass = "$EXT_PKG/ScheduledMessages;",
+    name = "nativeSendsReady",
+    returnType = "Z",
+    parameters = listOf()
+)
+
+internal object NativeSendTextFingerprint : Fingerprint(
+    definingClass = "$EXT_PKG/ScheduledMessages;",
+    name = "nativeSendText",
+    returnType = "Ljava/lang/Object;",
+    parameters = listOf("Landroid/content/Context;", "Landroid/content/Intent;", "Ljava/lang/String;")
+)
+
+internal object ReplyRouteSpecFingerprint : Fingerprint(
+    definingClass = "$EXT_PKG/ScheduledMessages;",
+    name = "replyRouteSpec",
+    returnType = "Ljava/lang/String;",
+    parameters = listOf()
+)
+
 private val customScheduledResourcesPatch = resourcePatch(
     name = "Custom Scheduled Messages Resources"
 ) {
@@ -212,11 +233,7 @@ val customScheduledMessagesPatch = bytecodePatch(
         val replyRet = replyMethod.returnType
         val isStaticReply = (replyMethod.accessFlags and 0x8) != 0
 
-        val nativeReady = mutableMethodOf(
-            "$EXT_PKG/ScheduledMessages;",
-            "nativeSendsReady",
-            "()Z"
-        )
+        val nativeReady = NativeSendsReadyFingerprint.method
         nativeReady.addInstructions(
             0,
             """
@@ -225,11 +242,7 @@ val customScheduledMessagesPatch = bytecodePatch(
             """.trimIndent()
         )
 
-        val nativeSend = mutableMethodOf(
-            "$EXT_PKG/ScheduledMessages;",
-            "nativeSendText",
-            "(Landroid/content/Context;Landroid/content/Intent;Ljava/lang/String;)Ljava/lang/Object;"
-        )
+        val nativeSend = NativeSendTextFingerprint.method
         val hasExpectedReplyParams =
             replyMethod.parameterTypes == listOf("Landroid/content/Intent;", "Ljava/lang/String;")
         nativeSend.addInstructions(
@@ -250,11 +263,7 @@ val customScheduledMessagesPatch = bytecodePatch(
         )
 
         // Store the exact method signature so dispatchViaReplyService works cleanly even if non-static.
-        val routeMethod = mutableMethodOf(
-            "$EXT_PKG/ScheduledMessages;",
-            "replyRouteSpec",
-            "()Ljava/lang/String;"
-        )
+        val routeMethod = ReplyRouteSpecFingerprint.method
         routeMethod.addInstructions(
             0,
             """
