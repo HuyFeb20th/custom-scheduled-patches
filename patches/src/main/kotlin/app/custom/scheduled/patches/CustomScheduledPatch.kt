@@ -216,8 +216,7 @@ private fun removeComponentByName(parent: Element, tagName: String, fqcn: String
 @Suppress("unused")
 val customScheduledMessagesPatch = bytecodePatch(
     name = "Custom Scheduled Messages",
-    description = "Independent offline scheduled messages (max 500, dark mode, edit, avatars/nicknames, multi-select from Menu tab, circular clock) running cleanly alongside HushMessenger.",
-    default = true
+    description = "Independent offline scheduled messages (max 500, dark mode, edit, avatars/nicknames, multi-select from Menu tab, circular clock) running cleanly alongside HushMessenger."
 ) {
     compatibleWith("com.facebook.orca")
 
