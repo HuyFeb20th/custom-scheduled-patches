@@ -27,13 +27,35 @@ private const val HOST_EXTRA = "app.custom.scheduled.screen"
  */
 internal object NotificationReplySendFingerprint : Fingerprint(
     strings = listOf(THREAD_EXTRA),
-    parameters = listOf("Landroid/content/Intent;", "Ljava/lang/String;"),
     custom = { method, _ ->
-        val ret = method.returnType
-        ret == "Lcom/google/common/util/concurrent/ListenableFuture;" ||
-            ret == "Ljava/util/concurrent/Future;" ||
-            ret == "Ljava/lang/Object;" ||
-            ret == "V"
+        method.parameterTypes.contains("Landroid/content/Intent;") &&
+            method.parameterTypes.contains("Ljava/lang/String;")
+    }
+)
+
+internal object NotificationReplyIntentOnlyFingerprint : Fingerprint(
+    strings = listOf(THREAD_EXTRA),
+    custom = { method, _ ->
+        method.parameterTypes.contains("Landroid/content/Intent;")
+    }
+)
+
+internal object NotificationReplyDirectActionFingerprint : Fingerprint(
+    strings = listOf("direct_reply"),
+    custom = { method, _ ->
+        method.parameterTypes.contains("Landroid/content/Intent;")
+    }
+)
+
+internal object NotificationReplyRemoteInputFingerprint : Fingerprint(
+    custom = { method, classDef ->
+        classDef.type.startsWith("Lcom/facebook/") &&
+            method.parameterTypes.contains("Landroid/content/Intent;") &&
+            method.parameterTypes.contains("Ljava/lang/String;") &&
+            method.implementation?.instructions?.any { insn ->
+                val ref = (insn as? ReferenceInstruction)?.reference?.toString() ?: return@any false
+                ref.contains("RemoteInput") || ref.contains("getStringExtra")
+            } == true
     }
 )
 
@@ -230,12 +252,10 @@ val customScheduledMessagesPatch = bytecodePatch(
 
     execute {
         // 1. Wire Messenger's own notification reply sender into ScheduledMessages.nativeSendText
-        val replyMethod = NotificationReplySendFingerprint.method
-        val replyOwner = replyMethod.definingClass
-        val replyName = replyMethod.name
-        val replyParams = replyMethod.parameterTypes.joinToString("")
-        val replyRet = replyMethod.returnType
-        val isStaticReply = (replyMethod.accessFlags and 0x8) != 0
+        val replyMethod = NotificationReplySendFingerprint.methodOrNull
+            ?: NotificationReplyIntentOnlyFingerprint.methodOrNull
+            ?: NotificationReplyDirectActionFingerprint.methodOrNull
+            ?: NotificationReplyRemoteInputFingerprint.methodOrNull
 
         val nativeReady = NativeSendsReadyFingerprint.method
         nativeReady.addInstructions(
@@ -246,35 +266,43 @@ val customScheduledMessagesPatch = bytecodePatch(
             """.trimIndent()
         )
 
-        val nativeSend = NativeSendTextFingerprint.method
-        val hasExpectedReplyParams =
-            replyMethod.parameterTypes == listOf("Landroid/content/Intent;", "Ljava/lang/String;")
-        nativeSend.addInstructions(
-            0,
-            if (isStaticReply && hasExpectedReplyParams) {
-                """
-                    invoke-static {p1, p2}, $replyOwner->$replyName($replyParams)$replyRet
-                    ${if (replyRet == "V") "sget-object v0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;" else "move-result-object v0"}
-                    return-object v0
-                """.trimIndent()
-            } else {
-                """
-                    invoke-static {p0, p1, p2}, $EXT_PKG/ScheduledMessages;->dispatchViaReplyService(Landroid/content/Context;Landroid/content/Intent;Ljava/lang/String;)Ljava/lang/Object;
-                    move-result-object v0
-                    return-object v0
-                """.trimIndent()
-            }
-        )
+        if (replyMethod != null) {
+            val replyOwner = replyMethod.definingClass
+            val replyName = replyMethod.name
+            val replyParams = replyMethod.parameterTypes.joinToString("")
+            val replyRet = replyMethod.returnType
+            val isStaticReply = (replyMethod.accessFlags and 0x8) != 0
 
-        // Store the exact method signature so dispatchViaReplyService works cleanly even if non-static.
-        val routeMethod = ReplyRouteSpecFingerprint.method
-        routeMethod.addInstructions(
-            0,
-            """
-                const-string v0, "$replyOwner|$replyName|$replyParams|$replyRet"
-                return-object v0
-            """.trimIndent()
-        )
+            val nativeSend = NativeSendTextFingerprint.method
+            val hasExpectedReplyParams =
+                replyMethod.parameterTypes == listOf("Landroid/content/Intent;", "Ljava/lang/String;")
+            nativeSend.addInstructions(
+                0,
+                if (isStaticReply && hasExpectedReplyParams) {
+                    """
+                        invoke-static {p1, p2}, $replyOwner->$replyName($replyParams)$replyRet
+                        ${if (replyRet == "V") "sget-object v0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;" else "move-result-object v0"}
+                        return-object v0
+                    """.trimIndent()
+                } else {
+                    """
+                        invoke-static {p0, p1, p2}, $EXT_PKG/ScheduledMessages;->dispatchViaReplyService(Landroid/content/Context;Landroid/content/Intent;Ljava/lang/String;)Ljava/lang/Object;
+                        move-result-object v0
+                        return-object v0
+                    """.trimIndent()
+                }
+            )
+
+            // Store the exact method signature so dispatchViaReplyService works cleanly even if non-static or extra params.
+            val routeMethod = ReplyRouteSpecFingerprint.method
+            routeMethod.addInstructions(
+                0,
+                """
+                    const-string v0, "$replyOwner|$replyName|$replyParams|$replyRet"
+                    return-object v0
+                """.trimIndent()
+            )
+        }
 
         // 2. Inject independent Menu tab entry right next to HushMessenger's Settings/Controls row
         // Runs before RETURN_VOID so Messenger's SettingsFolderKey row has already been added to rows.

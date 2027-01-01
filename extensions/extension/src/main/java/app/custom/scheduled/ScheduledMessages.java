@@ -152,27 +152,105 @@ public final class ScheduledMessages {
     }
 
     /**
-     * Fallback dispatcher when Messenger's notification reply method is an instance method.
-     * Invokes the exact resolved method signature offline without touching HushMessenger.
+     * Fallback dispatcher when Messenger's notification reply method is non-static, takes Context/extra
+     * parameters, or reads reply text via RemoteInput.
      */
     static Object dispatchViaReplyService(Context context, Intent reply, String text) {
         try {
+            if (reply != null && text != null) {
+                reply.putExtra(Intent.EXTRA_TEXT, text);
+                reply.putExtra("reply_text", text);
+                reply.putExtra("direct_reply", text);
+                try {
+                    android.os.Bundle remoteBundle = new android.os.Bundle();
+                    remoteBundle.putCharSequence("direct_reply", text);
+                    remoteBundle.putCharSequence("voice_reply", text);
+                    remoteBundle.putCharSequence("reply_text", text);
+                    remoteBundle.putCharSequence(Intent.EXTRA_TEXT, text);
+                    android.app.RemoteInput[] inputs = new android.app.RemoteInput[]{
+                        new android.app.RemoteInput.Builder("direct_reply").build(),
+                        new android.app.RemoteInput.Builder("voice_reply").build(),
+                        new android.app.RemoteInput.Builder("reply_text").build()
+                    };
+                    android.app.RemoteInput.addResultsToIntent(inputs, reply, remoteBundle);
+                } catch (Throwable ignored) {}
+            }
             String spec = replyRouteSpec();
             if (spec == null || spec.isEmpty()) return null;
             String[] parts = spec.split("\\|");
             if (parts.length < 4) return null;
             String className = parts[0].substring(1, parts[0].length() - 1).replace('/', '.');
             String methodName = parts[1];
-            Class<?> owner = Class.forName(className, true, context.getClassLoader());
-            Method target = owner.getDeclaredMethod(methodName, Intent.class, String.class);
+            String paramDesc = parts[2];
+            ClassLoader cl = context.getClassLoader();
+            Class<?> owner = Class.forName(className, true, cl);
+            List<String> descriptors = parseParamDescriptors(paramDesc);
+            Class<?>[] paramTypes = new Class<?>[descriptors.size()];
+            Object[] args = new Object[descriptors.size()];
+            for (int i = 0; i < descriptors.size(); i++) {
+                String d = descriptors.get(i);
+                paramTypes[i] = resolveDescriptorClass(d, cl);
+                if ("Landroid/content/Context;".equals(d)) args[i] = context;
+                else if ("Landroid/content/Intent;".equals(d)) args[i] = reply;
+                else if ("Ljava/lang/String;".equals(d) || "Ljava/lang/CharSequence;".equals(d)) args[i] = text;
+                else args[i] = defaultArgForDescriptor(d);
+            }
+            Method target = owner.getDeclaredMethod(methodName, paramTypes);
             target.setAccessible(true);
             Object instance = java.lang.reflect.Modifier.isStatic(target.getModifiers()) ? null : tryNewReplyInstance(owner, context);
-            Object result = target.invoke(instance, reply, text);
+            Object result = target.invoke(instance, args);
             return result != null ? result : Boolean.TRUE;
         } catch (Throwable error) {
             Log.e(LOG_TAG, "dispatchViaReplyService failed", error);
             return null;
         }
+    }
+
+    private static List<String> parseParamDescriptors(String desc) {
+        List<String> list = new ArrayList<>();
+        if (desc == null) return list;
+        int i = 0;
+        while (i < desc.length()) {
+            int start = i;
+            while (i < desc.length() && desc.charAt(i) == '[') i++;
+            if (i >= desc.length()) break;
+            if (desc.charAt(i) == 'L') {
+                int semi = desc.indexOf(';', i);
+                if (semi < 0) break;
+                i = semi + 1;
+            } else {
+                i++;
+            }
+            list.add(desc.substring(start, i));
+        }
+        return list;
+    }
+
+    private static Class<?> resolveDescriptorClass(String d, ClassLoader cl) throws ClassNotFoundException {
+        if ("Z".equals(d)) return boolean.class;
+        if ("B".equals(d)) return byte.class;
+        if ("S".equals(d)) return short.class;
+        if ("C".equals(d)) return char.class;
+        if ("I".equals(d)) return int.class;
+        if ("J".equals(d)) return long.class;
+        if ("F".equals(d)) return float.class;
+        if ("D".equals(d)) return double.class;
+        if (d.startsWith("L") && d.endsWith(";")) {
+            return Class.forName(d.substring(1, d.length() - 1).replace('/', '.'), false, cl);
+        }
+        return Class.forName(d.replace('/', '.'), false, cl);
+    }
+
+    private static Object defaultArgForDescriptor(String d) {
+        if ("Z".equals(d)) return Boolean.FALSE;
+        if ("B".equals(d)) return (byte) 0;
+        if ("S".equals(d)) return (short) 0;
+        if ("C".equals(d)) return (char) 0;
+        if ("I".equals(d)) return 0;
+        if ("J".equals(d)) return 0L;
+        if ("F".equals(d)) return 0f;
+        if ("D".equals(d)) return 0d;
+        return null;
     }
 
     private static Object tryNewReplyInstance(Class<?> owner, Context context) {
