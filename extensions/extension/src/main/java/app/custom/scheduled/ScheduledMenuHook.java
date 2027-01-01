@@ -15,16 +15,13 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
-import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.lang.ref.WeakReference;
@@ -43,14 +40,14 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * Independent Menu tab, top-right Clock overlay button, side navigation drawer, chat long-press row,
+ * Independent Menu tab, side navigation drawer, chat long-press row,
  * Settings launch guard, and Root Mount / Fullscreen Dialog fallback for cloned Messenger Hush APKs.
+ * Aligned with original HushMessenger MenuRows.java, HostScreens.java & ScheduledMessages.java.
  */
 public final class ScheduledMenuHook {
     /** Distinct from Hush's "HU" + 5 (0x48550005). "CS" + 1 (chat row) & "CS" + 2 (Menu tab row). */
     public static final int MENU_TAB_ROW_ID = 0x43530002;
     public static final String MENU_ROW_MARKER = "custom_scheduled_menu_row";
-    public static final String CLOCK_BUTTON_TAG = "custom_scheduled_top_clock_btn";
     public static final String HOST_SCREEN_EXTRA = "app.custom.scheduled.screen";
     public static final String HOST_SCREEN_VALUE = "custom_scheduled";
     public static final String SCREEN_HOST = "com.facebook.messaging.about.preference.NeueAboutPreferenceActivity";
@@ -70,10 +67,13 @@ public final class ScheduledMenuHook {
 
     private ScheduledMenuHook() {}
 
-    /** Called from Application.onCreate. Initializes prefs, window touch hook, top Clock button, and alarms. */
+    /** Called from Application.onCreate. Initializes prefs, window touch hook, and alarms in main process only. */
     public static void onApplicationCreated(Application app) {
         if (app == null) return;
         application = app;
+        try {
+            if (!app.getPackageName().equals(Application.getProcessName())) return;
+        } catch (Throwable ignored) {}
         ensureLifecycleHooked(app);
         if (initialized) return;
         initialized = true;
@@ -118,6 +118,7 @@ public final class ScheduledMenuHook {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
         }
         intent.putExtra(ScheduledMessages.MULTI_EXTRA, multiMode);
+        intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (!(context instanceof Activity)) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
@@ -247,7 +248,6 @@ public final class ScheduledMenuHook {
                 if (rowHolder[0] != null) rowHolder[0].destroy();
                 Dialog cur = activeFallbackDialogRef.get();
                 if (cur == d) activeFallbackDialogRef = new WeakReference<>(null);
-                attachTopClockButtonDelayed(activity);
             });
             dialog.show();
         };
@@ -457,7 +457,7 @@ public final class ScheduledMenuHook {
         if (handleMenuClickSingle(arg0) || handleMenuClickSingle(arg1) || handleMenuClickSingle(self)) {
             return true;
         }
-        if (menuRowInjected && (SystemClock.uptimeMillis() - lastOurMenuTapUptimeMs) < 1200L) {
+        if (menuRowInjected && (SystemClock.uptimeMillis() - lastOurMenuTapUptimeMs) < 3000L) {
             if (isSettingsKeyOrRow(arg0) || isSettingsKeyOrRow(arg1) || isSettingsKeyOrRow(self)) {
                 lastOurMenuTapUptimeMs = 0L;
                 openFromMenu(resolveContext());
@@ -525,7 +525,6 @@ public final class ScheduledMenuHook {
                         if (guardSettingsRedirect(activity)) return;
                         currentActivityRef = new WeakReference<>(activity);
                         wrapActivityWindow(activity);
-                        attachTopClockButtonDelayed(activity);
                     }
                     @Override public void onActivityPaused(Activity activity) {}
                     @Override public void onActivityStopped(Activity activity) {}
@@ -555,13 +554,14 @@ public final class ScheduledMenuHook {
     private static boolean guardSettingsRedirect(Activity activity) {
         if (activity == null || activity instanceof ScheduledActivity) return false;
         long elapsed = SystemClock.uptimeMillis() - lastOurMenuTapUptimeMs;
-        if (lastOurMenuTapUptimeMs <= 0L || elapsed > 2500L) return false;
+        if (lastOurMenuTapUptimeMs <= 0L || elapsed > 3000L) return false;
         if (isOurHostedActivity(activity)) return false;
         if (!isMessengerSettingsActivity(activity)) return false;
 
         lastOurMenuTapUptimeMs = 0L;
         try {
             activity.finish();
+            activity.overridePendingTransition(0, 0);
         } catch (Throwable ignored) {}
         new Handler(Looper.getMainLooper()).post(() -> openFromMenu(resolveActivity(null)));
         return true;
@@ -584,120 +584,9 @@ public final class ScheduledMenuHook {
             || cls.contains("MessagingSettings")
             || cls.contains("SettingsActivity")
             || cls.contains("PreferenceActivity")
+            || cls.contains("AppSettings")
+            || cls.contains("SettingsV2")
             || SCREEN_HOST.equals(cls);
-    }
-
-    private static boolean shouldShowTopClockButton(Activity activity) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
-        if (activity instanceof ScheduledActivity) return false;
-        if (isOurHostedActivity(activity)) return false;
-        Window window = activity.getWindow();
-        if (window == null || window.isFloating()) return false;
-        String cls = activity.getClass().getName();
-        if (cls.contains("Settings")
-            || cls.contains("Preference")
-            || cls.contains("Rtc")
-            || cls.contains("Call")
-            || cls.contains("Camera")
-            || cls.contains("MediaPicker")
-            || cls.contains("Splash")
-            || cls.contains("Lock")) {
-            return false;
-        }
-        return true;
-    }
-
-    private static void attachTopClockButtonDelayed(Activity activity) {
-        if (!shouldShowTopClockButton(activity)) return;
-        Window win = activity.getWindow();
-        if (win == null) return;
-        View decor = win.getDecorView();
-        if (decor == null) return;
-        decor.post(() -> attachTopClockButton(activity));
-    }
-
-    private static void attachTopClockButton(Activity activity) {
-        try {
-            if (!shouldShowTopClockButton(activity)) return;
-            Window window = activity.getWindow();
-            if (window == null) return;
-            View rawDecor = window.getDecorView();
-            if (!(rawDecor instanceof FrameLayout)) return;
-            FrameLayout decor = (FrameLayout) rawDecor;
-            int minHeightPx = Math.round(320f * activity.getResources().getDisplayMetrics().density);
-            if (decor.getHeight() > 0 && decor.getHeight() < minHeightPx) return;
-
-            View existing = decor.findViewWithTag(CLOCK_BUTTON_TAG);
-            if (existing instanceof FrameLayout) {
-                FrameLayout existingBtn = (FrameLayout) existing;
-                existingBtn.bringToFront();
-                refreshClockBadge(activity, existingBtn);
-                return;
-            }
-
-            FrameLayout clockBtn = ScheduledUi.createClockOverlayButton(activity, v -> openFromMenu(activity));
-            clockBtn.setTag(CLOCK_BUTTON_TAG);
-
-            float density = activity.getResources().getDisplayMetrics().density;
-            int statusTop = resolveStatusBarHeight(activity, decor);
-            int topPad = Math.round(8f * density);
-            int endMargin = Math.round(56f * density);
-
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END
-            );
-            lp.topMargin = statusTop + topPad;
-            lp.setMarginEnd(endMargin);
-
-            clockBtn.setOnApplyWindowInsetsListener((v, insets) -> {
-                int insetTop = 0;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    insetTop = insets.getInsets(WindowInsets.Type.statusBars()).top;
-                } else {
-                    insetTop = insets.getSystemWindowInsetTop();
-                }
-                if (insetTop > 0) {
-                    ViewGroup.LayoutParams cur = v.getLayoutParams();
-                    if (cur instanceof FrameLayout.LayoutParams) {
-                        ((FrameLayout.LayoutParams) cur).topMargin = insetTop + topPad;
-                        v.setLayoutParams(cur);
-                    }
-                }
-                return insets;
-            });
-
-            decor.addView(clockBtn, lp);
-            decor.requestApplyInsets();
-            refreshClockBadge(activity, clockBtn);
-        } catch (Throwable error) {
-            Log.w(ScheduledMessages.LOG_TAG, "Can't attach top Clock overlay button", error);
-        }
-    }
-
-    private static void refreshClockBadge(Context context, FrameLayout clockBtn) {
-        try {
-            ScheduledMessages.ensureInitialized(context);
-            ScheduledMessages.listAsync(context, waiting -> ScheduledUi.updateClockOverlayBadge(clockBtn, waiting.size()));
-        } catch (Throwable ignored) {}
-    }
-
-    private static int resolveStatusBarHeight(Activity activity, View decor) {
-        try {
-            if (Build.VERSION.SDK_INT >= 23 && decor.getRootWindowInsets() != null) {
-                WindowInsets wi = decor.getRootWindowInsets();
-                int top = Build.VERSION.SDK_INT >= 30
-                    ? wi.getInsets(WindowInsets.Type.statusBars()).top
-                    : wi.getSystemWindowInsetTop();
-                if (top > 0) return top;
-            }
-            int resId = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
-            if (resId > 0) {
-                return activity.getResources().getDimensionPixelSize(resId);
-            }
-        } catch (Throwable ignored) {}
-        return Math.round(28f * activity.getResources().getDisplayMetrics().density);
     }
 
     private static void wrapActiveActivitiesNow() {
@@ -718,7 +607,6 @@ public final class ScheduledMenuHook {
                     Activity act = (Activity) actObj;
                     currentActivityRef = new WeakReference<>(act);
                     wrapActivityWindow(act);
-                    attachTopClockButtonDelayed(act);
                 }
             }
         } catch (Throwable ignored) {}
@@ -825,7 +713,6 @@ public final class ScheduledMenuHook {
 
             for (int i = hitPath.size() - 1; i >= 0; i--) {
                 View hv = hitPath.get(i);
-                if (CLOCK_BUTTON_TAG.equals(hv.getTag())) return false;
                 if (MENU_ROW_MARKER.equals(hv.getTag())) return true;
             }
 
@@ -858,7 +745,69 @@ public final class ScheduledMenuHook {
                     return true;
                 }
             }
+
+            // Fallback: check AccessibilityNodeInfo text search on hit candidate & parent
+            View a11yRoot = rowCandidate.getParent() instanceof View ? (View) rowCandidate.getParent() : rowCandidate;
+            if (matchesAccessibilityTextAtPoint(a11yRoot, rawX, rawY, 0)) {
+                return true;
+            }
         } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean matchesAccessibilityTextAtPoint(View root, float rawX, float rawY, int depth) {
+        if (root == null || depth > 2) return false;
+        try {
+            AccessibilityNodeInfo node = root.createAccessibilityNodeInfo();
+            if (node != null) {
+                try {
+                    if (scanA11yNodeForOurRow(node, rawX, rawY, 0)) return true;
+                    String[] labels = new String[]{"Lên lịch tin nhắn", "Scheduled messages"};
+                    Rect bounds = new Rect();
+                    for (String label : labels) {
+                        List<AccessibilityNodeInfo> found = node.findAccessibilityNodeInfosByText(label);
+                        if (found == null) continue;
+                        for (AccessibilityNodeInfo hit : found) {
+                            if (hit == null) continue;
+                            hit.getBoundsInScreen(bounds);
+                            boolean inY = bounds.isEmpty() || (rawY >= bounds.top - 12f && rawY <= bounds.bottom + 12f);
+                            boolean inX = bounds.isEmpty() || (rawX >= bounds.left - 48f && rawX <= bounds.right + 160f);
+                            if (Build.VERSION.SDK_INT < 33) hit.recycle();
+                            if (inY && inX) return true;
+                        }
+                    }
+                } finally {
+                    if (Build.VERSION.SDK_INT < 33) node.recycle();
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (root.getParent() instanceof View) {
+            return matchesAccessibilityTextAtPoint((View) root.getParent(), rawX, rawY, depth + 1);
+        }
+        return false;
+    }
+
+    private static boolean scanA11yNodeForOurRow(AccessibilityNodeInfo node, float rawX, float rawY, int depth) {
+        if (node == null || depth > 6) return false;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        boolean inRowY = bounds.isEmpty() || (rawY >= bounds.top - 6f && rawY <= bounds.bottom + 6f);
+        if (inRowY) {
+            CharSequence t = node.getText();
+            CharSequence cd = node.getContentDescription();
+            if ((t != null && matchesOurMenuText(t.toString()))
+                || (cd != null && matchesOurMenuText(cd.toString()))) {
+                return true;
+            }
+        }
+        int count = Math.min(node.getChildCount(), 24);
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            boolean matched = scanA11yNodeForOurRow(child, rawX, rawY, depth + 1);
+            if (Build.VERSION.SDK_INT < 33) child.recycle();
+            if (matched) return true;
+        }
         return false;
     }
 
@@ -1122,9 +1071,9 @@ public final class ScheduledMenuHook {
         try {
             if (rows == null) return null;
             Context context = resolveContext();
-            if (context == null || !ScheduledMessages.ready()) return rows;
+            if (context == null) return rows;
             ScheduledMessages.ensureInitialized(context);
-            cacheLongPressedThread(context, target);
+            cacheLongPressedThread(context, target, rows);
 
             for (Object existing : rows) {
                 if (isOurChatRow(existing)) return rows;
@@ -1162,9 +1111,8 @@ public final class ScheduledMenuHook {
         try {
             if (builder == null) return;
             Context context = resolveContext();
-            if (context == null || !ScheduledMessages.ready()) return;
+            if (context == null) return;
             ScheduledMessages.ensureInitialized(context);
-            cacheLongPressedThread(context, target);
 
             Object[] elements = extractBuilderElements(builder);
             ArrayList<Object> current = new ArrayList<>();
@@ -1176,6 +1124,7 @@ public final class ScheduledMenuHook {
                     }
                 }
             }
+            cacheLongPressedThread(context, target, current);
             Object row = buildOrCloneChatRow(target, current, context);
             if (row == null) return;
             Method addMethod = builder.getClass().getMethod("add", Object.class);
@@ -1209,26 +1158,38 @@ public final class ScheduledMenuHook {
         return null;
     }
 
-    private static void cacheLongPressedThread(Context context, Object target) {
-        if (target == null) return;
+    @SuppressWarnings("rawtypes")
+    private static void cacheLongPressedThread(Context context, Object target, List rows) {
         try {
-            Object summary = findSummaryObject(target);
-            if (summary != null) {
-                String tk = extractThreadKey(summary);
-                if (tk != null && !tk.isEmpty()) {
-                    lastLongPressedThreadKey = tk;
-                    lastLongPressedThreadName = ChatLookup.resolvePreferredName(context, tk, extractRawName(summary));
-                    lastLongPressedUptimeMs = SystemClock.uptimeMillis();
+            if (tryCacheThreadFrom(context, target)) return;
+            if (rows != null) {
+                for (Object item : rows) {
+                    if (tryCacheThreadFrom(context, item)) return;
                 }
-                return;
-            }
-            String directTk = extractThreadKey(target);
-            if (directTk != null && !directTk.isEmpty()) {
-                lastLongPressedThreadKey = directTk;
-                lastLongPressedThreadName = ChatLookup.resolvePreferredName(context, directTk, extractRawName(target));
-                lastLongPressedUptimeMs = SystemClock.uptimeMillis();
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static boolean tryCacheThreadFrom(Context context, Object source) {
+        if (source == null) return false;
+        Object summary = findSummaryObject(source, 0);
+        if (summary != null) {
+            String tk = extractThreadKey(summary);
+            if (tk != null && !tk.isEmpty()) {
+                lastLongPressedThreadKey = tk;
+                lastLongPressedThreadName = ChatLookup.resolvePreferredName(context, tk, extractRawName(summary));
+                lastLongPressedUptimeMs = SystemClock.uptimeMillis();
+                return true;
+            }
+        }
+        String directTk = extractThreadKey(source);
+        if (directTk != null && !directTk.isEmpty()) {
+            lastLongPressedThreadKey = directTk;
+            lastLongPressedThreadName = ChatLookup.resolvePreferredName(context, directTk, extractRawName(source));
+            lastLongPressedUptimeMs = SystemClock.uptimeMillis();
+            return true;
+        }
+        return false;
     }
 
     private static boolean isOurChatRow(Object obj) {
@@ -1265,7 +1226,10 @@ public final class ScheduledMenuHook {
                     } else if (pt == int.class && intIdReplaced == 0 && sample instanceof Integer && ((Integer) sample) > 0) {
                         args[i] = ScheduledMessages.ROW_ID;
                         intIdReplaced++;
-                    } else if (isClickCallbackType(pt) && !clickReplaced) {
+                    } else if (pt.isEnum()) {
+                        Object iconEnum = lookupIconEnum(pt, "CALENDAR", "CLOCK");
+                        args[i] = iconEnum != null ? iconEnum : sample;
+                    } else if (isClickCallbackType(pt)) {
                         args[i] = createSingleChatClickProxy(pt, context, menuOwner);
                         clickReplaced = true;
                     } else {
@@ -1279,7 +1243,7 @@ public final class ScheduledMenuHook {
                     if (f.getType() == int.class && intIdReplaced == 0) {
                         f.setInt(built, ScheduledMessages.ROW_ID);
                         intIdReplaced++;
-                    } else if (!clickReplaced && isClickCallbackType(f.getType())) {
+                    } else if (isClickCallbackType(f.getType())) {
                         f.set(built, createSingleChatClickProxy(f.getType(), context, menuOwner));
                         clickReplaced = true;
                     }
@@ -1318,8 +1282,8 @@ public final class ScheduledMenuHook {
             boolean isOurTap = isOurChatRow(arg0) || isOurChatRow(arg1);
             if (!isOurTap) return false;
 
-            Object summary = arg0 != null ? findSummaryObject(arg0) : null;
-            if (summary == null && arg1 != null) summary = findSummaryObject(arg1);
+            Object summary = arg0 != null ? findSummaryObject(arg0, 0) : null;
+            if (summary == null && arg1 != null) summary = findSummaryObject(arg1, 0);
             String threadKey = summary != null ? extractThreadKey(summary) : null;
             String rawName = summary != null ? extractRawName(summary) : "";
 
@@ -1437,6 +1401,16 @@ public final class ScheduledMenuHook {
     private static Object findFolderKey(Object row, int depth) {
         if (row == null || depth > 1) return null;
         try {
+            // Exact match from original Hush MenuRows.java: field whose type ends with "DrawerFolderKey"
+            for (Field field : row.getClass().getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) continue;
+                String fieldType = field.getType().getName();
+                if (fieldType.endsWith("DrawerFolderKey") || fieldType.endsWith("SettingsFolderKey")) {
+                    field.setAccessible(true);
+                    Object val = field.get(row);
+                    if (val != null) return val;
+                }
+            }
             for (Field field : row.getClass().getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers())) continue;
                 field.setAccessible(true);
@@ -1452,6 +1426,38 @@ public final class ScheduledMenuHook {
                 }
             }
         } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** Exact title extractor from original Hush MenuRows.java: single non-static String field per row. */
+    private static String extractSingleTitle(Object row) {
+        if (row == null) return null;
+        try {
+            String found = null;
+            int titles = 0;
+            for (Field field : row.getClass().getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) || field.getType() != String.class) continue;
+                field.setAccessible(true);
+                titles++;
+                Object value = field.get(row);
+                if (value instanceof String) found = (String) value;
+            }
+            if (titles != 1 || found == null) return null;
+            String text = found.replace('\n', ' ').replace('\r', ' ').trim();
+            return text.isEmpty() || text.length() > 60 ? null : text;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object lookupIconEnum(Class<?> enumType, String... names) {
+        if (enumType == null || !enumType.isEnum() || names == null) return null;
+        for (String name : names) {
+            try {
+                return Enum.valueOf((Class<? extends Enum>) enumType, name);
+            } catch (Throwable ignored) {}
+        }
         return null;
     }
 
@@ -1533,9 +1539,8 @@ public final class ScheduledMenuHook {
                 Class<?>[] pTypes = ctor.getParameterTypes();
                 Object[] args = new Object[pTypes.length];
 
-                // Pre-scan String parameter samples so we replace the human-readable title, not an internal id.
+                String singleTitle = extractSingleTitle(template);
                 int titleParamIdx = findBestTitleParamIndex(pTypes, template, fields);
-                boolean clickReplaced = false;
                 int intIdReplaced = 0;
                 int longIdReplaced = 0;
 
@@ -1543,7 +1548,7 @@ public final class ScheduledMenuHook {
                     Class<?> pt = pTypes[i];
                     Object sample = findFieldValueMatching(template, fields, pt, i);
                     if (pt == String.class) {
-                        if (i == titleParamIdx) {
+                        if (i == titleParamIdx || (singleTitle != null && singleTitle.equals(sample))) {
                             args[i] = title;
                         } else if (sample instanceof String && isSettingsText((String) sample)) {
                             args[i] = title;
@@ -1558,9 +1563,8 @@ public final class ScheduledMenuHook {
                     } else if (pt == long.class && longIdReplaced == 0 && sample instanceof Long && ((Long) sample) > 0L) {
                         args[i] = (long) MENU_TAB_ROW_ID;
                         longIdReplaced++;
-                    } else if (isClickCallbackType(pt) && !clickReplaced) {
+                    } else if (isClickCallbackType(pt)) {
                         args[i] = createClickProxy(pt, context);
-                        clickReplaced = true;
                     } else {
                         args[i] = sample != null ? sample : defaultPrimitive(pt);
                     }
@@ -1575,9 +1579,8 @@ public final class ScheduledMenuHook {
                     } else if (f.getType() == long.class && longIdReplaced == 0) {
                         f.setLong(built, (long) MENU_TAB_ROW_ID);
                         longIdReplaced++;
-                    } else if (!clickReplaced && isClickCallbackType(f.getType())) {
+                    } else if (isClickCallbackType(f.getType())) {
                         f.set(built, createClickProxy(f.getType(), context));
-                        clickReplaced = true;
                     } else if (f.getType() == Object.class && f.get(built) == null) {
                         f.set(built, MENU_ROW_MARKER);
                     }
@@ -1718,17 +1721,25 @@ public final class ScheduledMenuHook {
         return false;
     }
 
-    private static Object findSummaryObject(Object menu) {
+    private static Object findSummaryObject(Object menu, int depth) {
+        if (menu == null || depth > 2) return null;
         for (Field f : menu.getClass().getDeclaredFields()) {
             if (Modifier.isStatic(f.getModifiers())) continue;
-            String typeName = f.getType().getName();
-            if (typeName.contains("ThreadSummary") || typeName.contains("Summary")) {
-                try {
-                    f.setAccessible(true);
-                    Object v = f.get(menu);
-                    if (v != null) return v;
-                } catch (Throwable ignored) {}
-            }
+            try {
+                f.setAccessible(true);
+                Object v = f.get(menu);
+                if (v == null) continue;
+                String typeName = f.getType().getName();
+                String runtimeName = v.getClass().getName();
+                if (typeName.contains("ThreadSummary") || typeName.contains("Summary")
+                    || runtimeName.contains("ThreadSummary")) {
+                    return v;
+                }
+                if (depth < 2 && (runtimeName.startsWith("com.facebook.") || runtimeName.startsWith("X."))) {
+                    Object nested = findSummaryObject(v, depth + 1);
+                    if (nested != null) return nested;
+                }
+            } catch (Throwable ignored) {}
         }
         return null;
     }

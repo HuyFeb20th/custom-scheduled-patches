@@ -36,16 +36,29 @@ jobs:
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew :extensions:extension:bundleExtension :patches:jar --no-daemon
+            ./gradlew :extensions:extension:bundleExtension :patches:jar --no-daemon --console=plain
           else
-            gradle :extensions:extension:bundleExtension :patches:jar --no-daemon
+            gradle :extensions:extension:bundleExtension :patches:jar --no-daemon --console=plain
           fi
 
-      - name: Collect release artifacts
+      - name: Collect release artifacts & generate patches-bundle.json
+        env:
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v1.0.{0}', github.run_number) }}
         run: |
           mkdir -p dist
           cp patches/build/libs/custom-scheduled-patches-*.mpp dist/custom-scheduled-patches.mpp
           cp patches-list.json dist/patches-list.json
+          CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%S")
+          cat <<EOF > dist/patches-bundle.json
+          {
+            "created_at": "${CREATED_AT}",
+            "description": "Dual-runtime .mpp for both Morphe Desktop/CLI (PC) and Morphe Manager (Android). Compatible with com.facebook.orca & HushMessenger clones.",
+            "download_url": "https://github.com/${REPO}/releases/download/${RELEASE_TAG}/custom-scheduled-patches.mpp",
+            "signature_download_url": "",
+            "version": "${RELEASE_TAG#v}"
+          }
+          EOF
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -63,3 +76,4 @@ jobs:
           files: |
             dist/custom-scheduled-patches.mpp
             dist/patches-list.json
+            dist/patches-bundle.json

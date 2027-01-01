@@ -102,9 +102,17 @@ tasks.jar {
             "Author" to "CustomScheduled"
         )
     }
+    // Dual-runtime bundle: JVM .class files (Morphe Desktop/CLI) + classes.dex (Morphe Manager Android)
+    from(sourceSets.main.get().output)
     from(layout.buildDirectory.file("intermediates/patches_dex/classes.dex"))
     from(layout.buildDirectory.dir("intermediates/morphe_meta"))
+    from(rootProject.file("patches-list.json"))
     from(project(":extensions:extension").layout.buildDirectory.dir("outputs/extension")) {
         into("extensions")
     }
+}
+
+// Alias so both "./gradlew :patches:jar" and "./gradlew :patches:buildAndroid" produce the dual .mpp
+tasks.register("buildAndroid") {
+    dependsOn(tasks.named("jar"))
 }

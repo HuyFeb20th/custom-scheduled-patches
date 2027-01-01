@@ -124,6 +124,12 @@ final class ScheduledMessagesRow {
         }
         ui.add(list, headerRow, 4);
 
+        if (!ScheduledMessages.ready()) {
+            TextView notWired = ui.notice(ScheduledUi.str(ctx, "scheduled_messages_reply_unavailable"), true);
+            notWired.setTag("scheduled_messages_reply_unavailable");
+            ui.add(list, notWired, 10);
+        }
+
         if (!ScheduledMessages.exactAlarms(ctx)) {
             TextView late = ui.notice(ScheduledUi.str(ctx, "scheduled_messages_exact_help"), true);
             late.setTag("scheduled_messages_exact_help");

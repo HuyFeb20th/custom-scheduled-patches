@@ -49,6 +49,21 @@ public final class ScheduledActivity extends Activity implements ScheduledUi.Hos
         setContentView(root);
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        setIntent(intent);
+        lastActiveUptimeMs = SystemClock.uptimeMillis();
+        boolean multiMode = intent.getBooleanExtra(ScheduledMessages.MULTI_EXTRA, false);
+        String openThread = intent.getStringExtra(ScheduledMessages.OPEN_EXTRA);
+        launchedOnlyForSheet = !multiMode && openThread != null && !openThread.isEmpty();
+        if (row != null) row.destroy();
+        ScheduledMessagesRow[] rowHolder = new ScheduledMessagesRow[1];
+        View root = buildScreenRoot(this, intent, null, this::finish, rowHolder);
+        row = rowHolder[0];
+        setContentView(root);
+    }
+
     static View buildScreenRoot(
         ScheduledUi.Host host,
         Intent launch,
