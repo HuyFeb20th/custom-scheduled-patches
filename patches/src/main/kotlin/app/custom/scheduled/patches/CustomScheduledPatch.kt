@@ -97,10 +97,12 @@ internal object SideDrawerSectionsFingerprint : Fingerprint(
  * and Activity lifecycle tracking works on Root Mount installs too.
  */
 internal object MessengerApplicationCreateFingerprint : Fingerprint(
-    definingClass = "Landroid/app/Application;",
-    name = "onCreate",
     returnType = "V",
-    parameters = listOf()
+    parameters = listOf(),
+    custom = { method, classDef ->
+        method.name == "onCreate" &&
+            (classDef.superclass == "Landroid/app/Application;" || classDef.type.endsWith("Application;"))
+    }
 )
 
 /**
@@ -108,34 +110,37 @@ internal object MessengerApplicationCreateFingerprint : Fingerprint(
  * Uses a distinct extra ("app.custom.scheduled.screen") so HushMessenger's HostScreens is untouched.
  */
 internal object ComponentFactoryActivityFingerprint : Fingerprint(
-    name = "instantiateActivity",
     returnType = "Landroid/app/Activity;",
     parameters = listOf("Ljava/lang/ClassLoader;", "Ljava/lang/String;", "Landroid/content/Intent;"),
-    custom = { _, classDef ->
-        classDef.superclass == "Landroid/app/AppComponentFactory;" ||
-            classDef.type.contains("AppComponentFactory")
+    custom = { method, classDef ->
+        method.name == "instantiateActivity" &&
+            (classDef.superclass == "Landroid/app/AppComponentFactory;" ||
+                classDef.type.contains("AppComponentFactory"))
     }
 )
 
 internal object NativeSendsReadyFingerprint : Fingerprint(
-    definingClass = "$EXT_PKG/ScheduledMessages;",
-    name = "nativeSendsReady",
     returnType = "Z",
-    parameters = listOf()
+    parameters = listOf(),
+    custom = { method, classDef ->
+        classDef.type == "$EXT_PKG/ScheduledMessages;" && method.name == "nativeSendsReady"
+    }
 )
 
 internal object NativeSendTextFingerprint : Fingerprint(
-    definingClass = "$EXT_PKG/ScheduledMessages;",
-    name = "nativeSendText",
     returnType = "Ljava/lang/Object;",
-    parameters = listOf("Landroid/content/Context;", "Landroid/content/Intent;", "Ljava/lang/String;")
+    parameters = listOf("Landroid/content/Context;", "Landroid/content/Intent;", "Ljava/lang/String;"),
+    custom = { method, classDef ->
+        classDef.type == "$EXT_PKG/ScheduledMessages;" && method.name == "nativeSendText"
+    }
 )
 
 internal object ReplyRouteSpecFingerprint : Fingerprint(
-    definingClass = "$EXT_PKG/ScheduledMessages;",
-    name = "replyRouteSpec",
     returnType = "Ljava/lang/String;",
-    parameters = listOf()
+    parameters = listOf(),
+    custom = { method, classDef ->
+        classDef.type == "$EXT_PKG/ScheduledMessages;" && method.name == "replyRouteSpec"
+    }
 )
 
 private val customScheduledResourcesPatch = resourcePatch(
