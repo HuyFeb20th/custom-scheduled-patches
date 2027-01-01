@@ -498,7 +498,7 @@ val customScheduledMessagesPatch = bytecodePatch(
     name = "Custom Scheduled Messages",
     description = "Independent offline scheduled messages (max 500, dark mode, edit, avatars/nicknames, Menu tab, top clock button, circular clock) supporting com.facebook.orca & cloned HushMessenger APKs."
 ) {
-    // Universal patch: omitted package restriction so cloned Messenger Hush APKs also patch cleanly.
+    compatibleWith("com.facebook.orca")
     dependsOn(customScheduledResourcesPatch)
     extendWith("extensions/custom-scheduled.rve")
 

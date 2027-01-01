@@ -12,7 +12,7 @@ Dự án Morphe Patch độc lập chạy song song với `sysadmindoc/hushmesse
 1. **Nút Đồng hồ góc trên bên phải** (`CLOCK_BUTTON_TAG`): nút tròn nổi trực tiếp trên thanh tiêu đề Messenger kèm badge số tin chờ, bấm vào mở ngay màn hình lên lịch đa người nhận (bỏ qua hoàn toàn cơ chế routing menu của Messenger).
 2. **Nút ở Tab Menu / Side Drawer** (`ROW_ID = 0x43530002`): quét toàn bộ field R8/Redex trên Litho, chặn tap trực tiếp + lớp bảo vệ `guardSettingsRedirect` ngăn mở nhầm Cài đặt Messenger.
 3. **Nhấn giữ cuộc trò chuyện** (`ROW_ID = 0x43530001`): hỗ trợ `ArrayList`, `List`, `ImmutableList`, `Builder` và tự clone mẫu dòng menu để mở sheet lên lịch cho 1 chat.
-4. **Tương thích APK clone**: bỏ giới hạn `compatibleWith("com.facebook.orca")`, `compatiblePackages: null`, kèm chế độ fallback **Fullscreen Dark Dialog** tự kích hoạt nếu `ScheduledActivity` hoặc Root Mount bị chặn trên bản clone.
+4. **Tương thích Messenger gốc & bản clone Hush**: khai báo `compatibleWith("com.facebook.orca")` để Morphe Manager / Desktop luôn nhận diện **1 ứng dụng** thay vì **0**, đồng thời dùng `getPackageName()` động và **Fullscreen Dark Dialog** dự phòng khi chạy trên bản clone đổi tên gói.
 5. Các nâng cấp giao diện: `MAX_WAITING = 500`, Dark Mode toàn phần, nút **Sửa**, avatar + biệt danh cục bộ, đồng hồ tròn & chọn nhiều người nhận.
 
 ## Cách build `.mpp` bằng GitHub Actions & thêm vào Morphe Manager
