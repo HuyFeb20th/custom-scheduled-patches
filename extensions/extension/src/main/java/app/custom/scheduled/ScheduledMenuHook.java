@@ -52,8 +52,37 @@ public final class ScheduledMenuHook {
     public static final String HOST_SCREEN_VALUE = "custom_scheduled";
     public static final String SCREEN_HOST = "com.facebook.messaging.about.preference.NeueAboutPreferenceActivity";
 
-    private static final Map<Object, Boolean> OUR_ROWS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final IdentityWeakSet OUR_ROWS = new IdentityWeakSet();
     private static final Map<Window, Window.Callback> WRAPPED_PROXIES = Collections.synchronizedMap(new WeakHashMap<>());
+
+    /**
+     * Tracks injected row instances strictly by reference identity (==) instead of .equals(),
+     * preventing Kotlin data-class collisions with Messenger's real Settings row when both share SettingsFolderKey.
+     */
+    private static final class IdentityWeakSet {
+        private final ArrayList<WeakReference<Object>> refs = new ArrayList<>();
+
+        synchronized void add(Object obj) {
+            if (obj == null) return;
+            for (int i = refs.size() - 1; i >= 0; i--) {
+                Object existing = refs.get(i).get();
+                if (existing == null) refs.remove(i);
+                else if (existing == obj) return;
+            }
+            refs.add(new WeakReference<>(obj));
+        }
+
+        synchronized boolean contains(Object obj) {
+            if (obj == null) return false;
+            boolean found = false;
+            for (int i = refs.size() - 1; i >= 0; i--) {
+                Object existing = refs.get(i).get();
+                if (existing == null) refs.remove(i);
+                else if (existing == obj) found = true;
+            }
+            return found;
+        }
+    }
     private static volatile Application application;
     private static volatile WeakReference<Activity> currentActivityRef = new WeakReference<>(null);
     private static volatile WeakReference<Dialog> activeFallbackDialogRef = new WeakReference<>(null);
@@ -450,15 +479,23 @@ public final class ScheduledMenuHook {
 
     /** Handles row tap when Messenger routes Menu tab / Drawer clicks via SettingsFolderKey handler. */
     public static boolean handleMenuClickArgs(Object arg0, Object arg1) {
-        return handleMenuClickThisAndArgs(null, arg0, arg1);
+        return handleMenuClickAll(null, arg0, arg1, null);
     }
 
     public static boolean handleMenuClickThisAndArgs(Object self, Object arg0, Object arg1) {
-        if (handleMenuClickSingle(arg0) || handleMenuClickSingle(arg1) || handleMenuClickSingle(self)) {
+        return handleMenuClickAll(self, arg0, arg1, null);
+    }
+
+    /** Intercepts Menu / Drawer clicks across ALL captured object parameters BEFORE SettingsFolderKey dispatch. */
+    public static boolean handleMenuClickAll(Object self, Object arg0, Object arg1, Object arg2) {
+        if (handleMenuClickSingle(arg0)
+            || handleMenuClickSingle(arg1)
+            || handleMenuClickSingle(arg2)
+            || handleMenuClickSingle(self)) {
             return true;
         }
         if (menuRowInjected && (SystemClock.uptimeMillis() - lastOurMenuTapUptimeMs) < 3000L) {
-            if (isSettingsKeyOrRow(arg0) || isSettingsKeyOrRow(arg1) || isSettingsKeyOrRow(self)) {
+            if (isSettingsKeyOrRow(arg0) || isSettingsKeyOrRow(arg1) || isSettingsKeyOrRow(arg2) || isSettingsKeyOrRow(self)) {
                 lastOurMenuTapUptimeMs = 0L;
                 openFromMenu(resolveContext());
                 return true;
@@ -1098,6 +1135,20 @@ public final class ScheduledMenuHook {
     }
 
     @SuppressWarnings("rawtypes")
+    public static List injectChatLongPressListOnly(List rows) {
+        return injectChatLongPressList(null, rows);
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static List injectChatLongPressImmutableListOnly(List rows) {
+        return injectChatLongPressImmutableList(null, rows);
+    }
+
+    public static void injectChatLongPressBuilderOnly(Object builder) {
+        injectChatLongPressBuilder(null, builder);
+    }
+
+    @SuppressWarnings("rawtypes")
     public static List injectChatLongPressImmutableList(Object target, List rows) {
         List updated = injectChatLongPressList(target, rows);
         if (updated == null) return null;
@@ -1145,14 +1196,17 @@ public final class ScheduledMenuHook {
             "CLOCK"
         ) : null;
         if (row != null) {
-            OUR_ROWS.put(row, Boolean.TRUE);
+            OUR_ROWS.add(row);
             return row;
         }
         if (existingRows != null && !existingRows.isEmpty()) {
             for (Object candidate : existingRows) {
                 if (candidate == null) continue;
                 Object cloned = cloneChatActionRow(context, target, candidate);
-                if (cloned != null) return cloned;
+                if (cloned != null) {
+                    OUR_ROWS.add(cloned);
+                    return cloned;
+                }
             }
         }
         return null;
@@ -1194,6 +1248,7 @@ public final class ScheduledMenuHook {
 
     private static boolean isOurChatRow(Object obj) {
         if (obj == null) return false;
+        if (OUR_ROWS.contains(obj)) return true;
         if (hasIntFieldValue(obj, ScheduledMessages.ROW_ID)) return true;
         return menuMentionsRowName(obj, ScheduledMessages.ROW_NAME);
     }
@@ -1205,12 +1260,21 @@ public final class ScheduledMenuHook {
         String label = ScheduledUi.str(context, "scheduled_messages_row");
         for (Constructor<?> ctor : ctors) {
             try {
-                ctor.setAccessible(true);
                 Class<?>[] pTypes = ctor.getParameterTypes();
+                // Skip Kotlin synthetic default-argument constructors directly (prefer real constructors)
+                boolean hasDefaultMarker = false;
+                for (Class<?> pt : pTypes) {
+                    if (pt.getName().endsWith("DefaultConstructorMarker")) {
+                        hasDefaultMarker = true;
+                        break;
+                    }
+                }
+                if (hasDefaultMarker) continue;
+
+                ctor.setAccessible(true);
                 Object[] args = new Object[pTypes.length];
                 int titleIdx = findBestTitleParamIndex(pTypes, template, fields);
                 int intIdReplaced = 0;
-                boolean clickReplaced = false;
 
                 for (int i = 0; i < pTypes.length; i++) {
                     Class<?> pt = pTypes[i];
@@ -1223,7 +1287,8 @@ public final class ScheduledMenuHook {
                         } else {
                             args[i] = sample;
                         }
-                    } else if (pt == int.class && intIdReplaced == 0 && sample instanceof Integer && ((Integer) sample) > 0) {
+                    } else if ((pt == int.class || pt == Integer.class) && intIdReplaced == 0
+                        && sample instanceof Integer && ((Integer) sample) > 0) {
                         args[i] = ScheduledMessages.ROW_ID;
                         intIdReplaced++;
                     } else if (pt.isEnum()) {
@@ -1231,7 +1296,6 @@ public final class ScheduledMenuHook {
                         args[i] = iconEnum != null ? iconEnum : sample;
                     } else if (isClickCallbackType(pt)) {
                         args[i] = createSingleChatClickProxy(pt, context, menuOwner);
-                        clickReplaced = true;
                     } else {
                         args[i] = sample != null ? sample : defaultPrimitive(pt);
                     }
@@ -1245,11 +1309,12 @@ public final class ScheduledMenuHook {
                         intIdReplaced++;
                     } else if (isClickCallbackType(f.getType())) {
                         f.set(built, createSingleChatClickProxy(f.getType(), context, menuOwner));
-                        clickReplaced = true;
                     }
                 }
                 return built;
-            } catch (Throwable ignored) {}
+            } catch (Throwable error) {
+                Log.w(ScheduledMessages.LOG_TAG, "cloneChatActionRow attempt failed for " + cls.getName(), error);
+            }
         }
         return null;
     }
@@ -1272,28 +1337,74 @@ public final class ScheduledMenuHook {
 
     /** Handles tap on our chat long-press row (0x43530001). Returns true when consumed. */
     public static boolean handleChatLongPressTap(Object menu) {
-        return handleChatLongPressTapArgs(menu, null);
+        return handleChatLongPressTapAny(menu, null, null);
     }
 
     public static boolean handleChatLongPressTapArgs(Object arg0, Object arg1) {
+        return handleChatLongPressTapAny(arg0, arg1, null);
+    }
+
+    /** Handles Messenger 591.x integer-ID row switches (switch on ROW_ID == 0x43530001). */
+    public static boolean handleChatLongPressTapIdOnly(int rowId) {
+        return handleChatLongPressTapById(rowId, null);
+    }
+
+    public static boolean handleChatLongPressTapById(int rowId, Object owner) {
+        if (rowId != ScheduledMessages.ROW_ID) return false;
         try {
             Context context = resolveContext();
             if (context == null) return false;
-            boolean isOurTap = isOurChatRow(arg0) || isOurChatRow(arg1);
+            String threadKey = null;
+            String rawName = "";
+            if (owner != null) {
+                Object summary = findSummaryObject(owner, 0);
+                if (summary != null) {
+                    threadKey = extractThreadKey(summary);
+                    rawName = extractRawName(summary);
+                }
+                if (threadKey == null || threadKey.isEmpty()) {
+                    threadKey = extractThreadKey(owner);
+                    if (rawName.isEmpty()) rawName = extractRawName(owner);
+                }
+            }
+            if ((threadKey == null || threadKey.isEmpty())
+                && (SystemClock.uptimeMillis() - lastLongPressedUptimeMs) < 15000L
+                && lastLongPressedThreadKey != null
+                && !lastLongPressedThreadKey.isEmpty()) {
+                threadKey = lastLongPressedThreadKey;
+                rawName = lastLongPressedThreadName == null ? "" : lastLongPressedThreadName;
+            }
+            if (threadKey == null || threadKey.isEmpty()) return false;
+            String preferredName = ChatLookup.resolvePreferredName(context, threadKey, rawName);
+            openForSingleChat(context, threadKey, preferredName);
+            return true;
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't open single-chat scheduler by rowId", error);
+            return false;
+        }
+    }
+
+    public static boolean handleChatLongPressTapAny(Object arg0, Object arg1, Object arg2) {
+        try {
+            Context context = resolveContext();
+            if (context == null) return false;
+            boolean isOurTap = isOurChatRow(arg0) || isOurChatRow(arg1) || isOurChatRow(arg2);
             if (!isOurTap) return false;
 
-            Object summary = arg0 != null ? findSummaryObject(arg0, 0) : null;
-            if (summary == null && arg1 != null) summary = findSummaryObject(arg1, 0);
-            String threadKey = summary != null ? extractThreadKey(summary) : null;
-            String rawName = summary != null ? extractRawName(summary) : "";
-
-            if ((threadKey == null || threadKey.isEmpty()) && arg0 != null) {
-                threadKey = extractThreadKey(arg0);
-                if (rawName.isEmpty()) rawName = extractRawName(arg0);
-            }
-            if ((threadKey == null || threadKey.isEmpty()) && arg1 != null) {
-                threadKey = extractThreadKey(arg1);
-                if (rawName.isEmpty()) rawName = extractRawName(arg1);
+            Object[] candidates = new Object[]{arg0, arg1, arg2};
+            String threadKey = null;
+            String rawName = "";
+            for (Object c : candidates) {
+                if (c == null) continue;
+                Object summary = findSummaryObject(c, 0);
+                if (summary != null) {
+                    threadKey = extractThreadKey(summary);
+                    rawName = extractRawName(summary);
+                    if (threadKey != null && !threadKey.isEmpty()) break;
+                }
+                threadKey = extractThreadKey(c);
+                if (rawName.isEmpty()) rawName = extractRawName(c);
+                if (threadKey != null && !threadKey.isEmpty()) break;
             }
             if ((threadKey == null || threadKey.isEmpty())
                 && (SystemClock.uptimeMillis() - lastLongPressedUptimeMs) < 15000L
@@ -1359,8 +1470,10 @@ public final class ScheduledMenuHook {
 
     private static boolean isOurMenuRow(Object row) {
         if (row == null) return false;
-        if (Boolean.TRUE.equals(OUR_ROWS.get(row))) return true;
+        if (OUR_ROWS.contains(row)) return true;
         try {
+            String singleTitle = extractSingleTitle(row);
+            if (singleTitle != null && matchesOurMenuText(singleTitle)) return true;
             for (Field field : row.getClass().getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers())) continue;
                 field.setAccessible(true);
@@ -1535,8 +1648,17 @@ public final class ScheduledMenuHook {
         Constructor<?>[] ctors = cls.getDeclaredConstructors();
         for (Constructor<?> ctor : ctors) {
             try {
-                ctor.setAccessible(true);
                 Class<?>[] pTypes = ctor.getParameterTypes();
+                boolean hasDefaultMarker = false;
+                for (Class<?> pt : pTypes) {
+                    if (pt.getName().endsWith("DefaultConstructorMarker")) {
+                        hasDefaultMarker = true;
+                        break;
+                    }
+                }
+                if (hasDefaultMarker) continue;
+
+                ctor.setAccessible(true);
                 Object[] args = new Object[pTypes.length];
 
                 String singleTitle = extractSingleTitle(template);
@@ -1557,12 +1679,17 @@ public final class ScheduledMenuHook {
                         } else {
                             args[i] = sample;
                         }
-                    } else if (pt == int.class && intIdReplaced == 0 && sample instanceof Integer && ((Integer) sample) > 0) {
+                    } else if ((pt == int.class || pt == Integer.class) && intIdReplaced == 0
+                        && sample instanceof Integer && ((Integer) sample) > 0) {
                         args[i] = MENU_TAB_ROW_ID;
                         intIdReplaced++;
-                    } else if (pt == long.class && longIdReplaced == 0 && sample instanceof Long && ((Long) sample) > 0L) {
+                    } else if ((pt == long.class || pt == Long.class) && longIdReplaced == 0
+                        && sample instanceof Long && ((Long) sample) > 0L) {
                         args[i] = (long) MENU_TAB_ROW_ID;
                         longIdReplaced++;
+                    } else if (pt.isEnum()) {
+                        Object iconEnum = lookupIconEnum(pt, "CALENDAR", "CLOCK");
+                        args[i] = iconEnum != null ? iconEnum : sample;
                     } else if (isClickCallbackType(pt)) {
                         args[i] = createClickProxy(pt, context);
                     } else {
@@ -1585,10 +1712,10 @@ public final class ScheduledMenuHook {
                         f.set(built, MENU_ROW_MARKER);
                     }
                 }
-                OUR_ROWS.put(built, Boolean.TRUE);
+                OUR_ROWS.add(built);
                 return built;
-            } catch (Throwable ignored) {
-                // Try next constructor overload.
+            } catch (Throwable error) {
+                Log.w(ScheduledMessages.LOG_TAG, "cloneMenuRow attempt failed for " + cls.getName(), error);
             }
         }
         return null;

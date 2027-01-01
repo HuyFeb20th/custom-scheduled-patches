@@ -8,11 +8,11 @@ Dự án Morphe Patch độc lập chạy song song với `sysadmindoc/hushmesse
 - BroadcastReceiver: `BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, fallback `armInProcess`, tách tài khoản theo `currentUser`.
 - Đọc/ghi JSON chuyển sang `ioExecutor` nền kèm cache bộ nhớ để mượt với 500 tin chờ.
 
-## 2 lối vào & khả năng tương thích bản clone Messenger Hush (đã bỏ nút góc trên)
-1. **Nút ở Tab Menu / Side Drawer** (`ROW_ID = 0x43530002`): đối chiếu theo `MenuRows.java` gốc (`DrawerFolderKey` + tiêu đề 1 trường `String`), hook **toàn bộ** builder & click handler qua `classDefForEach`, quét đệ quy `AccessibilityNodeInfo` + Litho + `guardSettingsRedirect` (3s) để không mở nhầm Cài đặt Messenger.
-2. **Nhấn giữ cuộc trò chuyện** (`ROW_ID = 0x43530001`): luôn hiển thị nút hẹn giờ khi mở menu nhấn giữ (không bị ẩn khi chưa khớp reply sender), hỗ trợ `ArrayList`, `List`, `ImmutableList`, `Builder`, tra cứu `ThreadSummary` độ sâu 2 và tự clone mẫu dòng kèm icon `CALENDAR`/`CLOCK`.
-3. **Tương thích Messenger gốc & bản clone Hush**: khai báo `compatibleWith("com.facebook.orca")` để Morphe Manager / Desktop luôn nhận diện **1 ứng dụng** thay vì **0**, đồng thời dùng `getPackageName()` động, `onNewIntent` và **Fullscreen Dark Dialog** dự phòng khi chạy trên bản clone đổi tên gói.
-4. Các nâng cấp giao diện: `MAX_WAITING = 500`, Dark Mode toàn phần, nút **Sửa**, avatar + biệt danh cục bộ, đồng hồ tròn & chọn nhiều người nhận.
+## 2 lối vào & bản sửa Messenger 591.x (đã bỏ nút góc trên)
+1. **Nút ở Tab Menu / Side Drawer** (`ROW_ID = 0x43530002`): đối chiếu theo `MenuRows.java` gốc (`DrawerFolderKey` + tiêu đề 1 trường `String`), sửa triệt để lỗi cú pháp Smali `\n` trong `hookMenuClick`, dùng **`IdentityWeakSet`** (`==`) thay cho `WeakHashMap` để không đụng độ Kotlin data-class `.equals()` với dòng Cài đặt gốc, chặn click qua `handleMenuClickAll` + `guardSettingsRedirect` (3s).
+2. **Nhấn giữ cuộc trò chuyện** (`ROW_ID = 0x43530001`): nhận diện cả enum `CALENDAR`/`CLOCK` (không còn ép `CONST_STRING`), bỏ qua constructor synthetic `DefaultConstructorMarker`, hỗ trợ `invoke-static/range` cho hàm >16 thanh ghi và bắt click theo cả **row object** lẫn **integer `rowId`**.
+3. **Gửi nền thực tế (Messenger 591.x)**: ưu tiên hàm trả về `Future`/`ListenableFuture` đọc `thread_key_string` và tự bắt **live instance** (`captureReplyTarget`) thay vì gọi constructor rỗng trên lớp DI.
+4. **Tương thích Messenger gốc & bản clone Hush**: khai báo `compatibleWith("com.facebook.orca")` để xuất 1 file `.mpp` dùng chung cho cả PC & Android, kèm `MAX_WAITING = 500`, Dark Mode, nút **Sửa**, avatar + biệt danh cục bộ, đồng hồ tròn & chọn nhiều người nhận.
 
 ## Cách build `.mpp` dùng chung cho CẢ máy tính & điện thoại
 1. Tạo repository mới trên GitHub và push toàn bộ thư mục này lên nhánh `main` (workflow tự cài Gradle 8.11.1 + JDK 17).

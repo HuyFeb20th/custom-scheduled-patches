@@ -109,6 +109,10 @@ public final class ScheduledMessages {
         return thread;
     });
 
+    /** Live Messenger notification reply handler instance captured at runtime (avoids broken DI no-arg constructors). */
+    private static volatile java.lang.ref.WeakReference<Object> liveReplyTarget =
+        new java.lang.ref.WeakReference<>(null);
+
     /** In-memory snapshot to eliminate repeated JSON parsing on UI thread redraws. */
     private static List<Waiting> memoryCache;
     /** The alarm that lives only as long as Messenger's process, for an install without the receiver. */
@@ -133,7 +137,14 @@ public final class ScheduledMessages {
         synchronized (LOCK) {
             inProcess = null;
             memoryCache = null;
+            liveReplyTarget = new java.lang.ref.WeakReference<>(null);
         }
+    }
+
+    /** Called by the bytecode hook inside Messenger's non-static notification reply handler to keep a live instance. */
+    public static void captureReplyTarget(Object instance) {
+        if (instance == null) return;
+        liveReplyTarget = new java.lang.ref.WeakReference<>(instance);
     }
 
     /** Rewritten at patch time by CustomScheduledPatch.kt to return true once wired. */
@@ -152,8 +163,8 @@ public final class ScheduledMessages {
     }
 
     /**
-     * Fallback dispatcher when Messenger's notification reply method is non-static, takes Context/extra
-     * parameters, or reads reply text via RemoteInput.
+     * Dispatches scheduled reply text through Messenger's notification reply sender (direct static call
+     * or live captured instance for DI-injected Messenger 591.x classes), populating RemoteInput extras.
      */
     static Object dispatchViaReplyService(Context context, Intent reply, String text) {
         try {
@@ -197,7 +208,19 @@ public final class ScheduledMessages {
             }
             Method target = owner.getDeclaredMethod(methodName, paramTypes);
             target.setAccessible(true);
-            Object instance = java.lang.reflect.Modifier.isStatic(target.getModifiers()) ? null : tryNewReplyInstance(owner, context);
+            Object instance = null;
+            if (!java.lang.reflect.Modifier.isStatic(target.getModifiers())) {
+                Object captured = liveReplyTarget.get();
+                if (captured != null && owner.isInstance(captured)) {
+                    instance = captured;
+                } else {
+                    instance = tryNewReplyInstance(owner, context);
+                }
+                if (instance == null) {
+                    Log.w(LOG_TAG, "No live instance available for reply target " + owner.getName());
+                    return null;
+                }
+            }
             Object result = target.invoke(instance, args);
             return result != null ? result : Boolean.TRUE;
         } catch (Throwable error) {
