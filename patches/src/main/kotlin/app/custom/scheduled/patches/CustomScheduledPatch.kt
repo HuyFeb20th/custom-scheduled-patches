@@ -3,8 +3,6 @@ package app.custom.scheduled.patches
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
@@ -500,7 +498,7 @@ private fun paramRegCount(method: com.android.tools.smali.dexlib2.iface.Method):
 @Suppress("unused")
 val customScheduledMessagesPatch = bytecodePatch(
     name = "Custom Scheduled Messages",
-    description = "Independent offline scheduled messages (max 500, dark mode, edit, avatars/nicknames, Menu tab, circular clock) supporting com.facebook.orca & cloned HushMessenger APKs."
+    description = "Independent offline scheduled messages (max 500, dark mode, edit, avatars/nicknames, Menu tab, chat long-press) supporting com.facebook.orca & cloned HushMessenger APKs."
 ) {
     compatibleWith("com.facebook.orca")
     dependsOn(customScheduledResourcesPatch)
@@ -816,14 +814,9 @@ val customScheduledMessagesPatch = bytecodePatch(
             val secondArgReg = objRegs.getOrElse(1) { firstArgReg }
             if (selfReg == null || firstArgReg == null || secondArgReg == null) return
             val suffix = when (retMode) {
-                "Z" -> "const/4 v0, 0x1
-return v0
-:custom_sched_menu_bool_continue"
-                "Ljava/lang/Object;" -> "const/4 v0, 0x0
-return-object v0
-:custom_sched_menu_obj_continue"
-                else -> "return-void
-:custom_sched_menu_click_continue"
+                "Z" -> "const/4 v0, 0x1\nreturn v0\n:custom_sched_menu_bool_continue"
+                "Ljava/lang/Object;" -> "const/4 v0, 0x0\nreturn-object v0\n:custom_sched_menu_obj_continue"
+                else -> "return-void\n:custom_sched_menu_click_continue"
             }
             val label = when (retMode) {
                 "Z" -> ":custom_sched_menu_bool_continue"
