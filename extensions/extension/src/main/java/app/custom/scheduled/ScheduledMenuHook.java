@@ -2,8 +2,10 @@ package app.custom.scheduled;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -13,14 +15,19 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
+import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -36,29 +43,34 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * Independent Menu tab, side navigation drawer, chat long-press row, and Root Mount host hook.
- * Placed right beside HushMessenger's Settings/Controls row in the Menu tab using our own ROW_ID,
- * folder key tag, label, Window touch interceptor, and Intent extras so HushMessenger is never overwritten or hidden.
+ * Independent Menu tab, top-right Clock overlay button, side navigation drawer, chat long-press row,
+ * Settings launch guard, and Root Mount / Fullscreen Dialog fallback for cloned Messenger Hush APKs.
  */
 public final class ScheduledMenuHook {
     /** Distinct from Hush's "HU" + 5 (0x48550005). "CS" + 1 (chat row) & "CS" + 2 (Menu tab row). */
     public static final int MENU_TAB_ROW_ID = 0x43530002;
     public static final String MENU_ROW_MARKER = "custom_scheduled_menu_row";
+    public static final String CLOCK_BUTTON_TAG = "custom_scheduled_top_clock_btn";
     public static final String HOST_SCREEN_EXTRA = "app.custom.scheduled.screen";
     public static final String HOST_SCREEN_VALUE = "custom_scheduled";
     public static final String SCREEN_HOST = "com.facebook.messaging.about.preference.NeueAboutPreferenceActivity";
 
     private static final Map<Object, Boolean> OUR_ROWS = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<Window, Boolean> WRAPPED_WINDOWS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Window, Window.Callback> WRAPPED_PROXIES = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile Application application;
+    private static volatile WeakReference<Activity> currentActivityRef = new WeakReference<>(null);
+    private static volatile WeakReference<Dialog> activeFallbackDialogRef = new WeakReference<>(null);
     private static volatile boolean initialized;
     private static volatile boolean lifecycleHooked;
     private static volatile boolean menuRowInjected;
     private static volatile long lastOurMenuTapUptimeMs;
+    private static volatile String lastLongPressedThreadKey;
+    private static volatile String lastLongPressedThreadName;
+    private static volatile long lastLongPressedUptimeMs;
 
     private ScheduledMenuHook() {}
 
-    /** Called from Application.onCreate. Initializes prefs, window touch hook, and re-arms alarms off the main thread. */
+    /** Called from Application.onCreate. Initializes prefs, window touch hook, top Clock button, and alarms. */
     public static void onApplicationCreated(Application app) {
         if (app == null) return;
         application = app;
@@ -113,26 +125,137 @@ public final class ScheduledMenuHook {
     }
 
     public static void openFromMenu(Context context) {
-        try {
-            Context ctx = context != null ? context : resolveContext();
-            if (ctx == null) return;
-            ScheduledMessages.ensureInitialized(ctx);
-            ctx.startActivity(createLaunchIntent(ctx, true));
-        } catch (Throwable error) {
-            Log.e(ScheduledMessages.LOG_TAG, "Can't open Scheduled messages from Menu", error);
-        }
+        openSchedulerScreen(context, true, null, null);
     }
 
     public static void openForSingleChat(Context context, String threadKey, String chatName) {
+        if (threadKey == null || threadKey.isEmpty()) return;
+        openSchedulerScreen(context, false, threadKey, chatName);
+    }
+
+    private static void openSchedulerScreen(Context context, boolean multiMode, String threadKey, String chatName) {
         try {
-            if (context == null || threadKey == null || threadKey.isEmpty()) return;
-            ScheduledMessages.ensureInitialized(context);
-            Intent intent = createLaunchIntent(context, false)
-                .putExtra(ScheduledMessages.OPEN_EXTRA, threadKey)
-                .putExtra(ScheduledMessages.NAME_EXTRA, chatName == null ? "" : chatName);
-            context.startActivity(intent);
+            Context ctx = context != null ? context : resolveContext();
+            Activity hostActivity = resolveActivity(ctx);
+            Context launchCtx = hostActivity != null ? hostActivity : ctx;
+            if (launchCtx == null) return;
+            ScheduledMessages.ensureInitialized(launchCtx);
+
+            Intent directIntent = new Intent().setClassName(launchCtx.getPackageName(), ScheduledActivity.class.getName());
+            boolean hasDirectManifest = launchCtx.getPackageManager().resolveActivity(directIntent, 0) != null;
+
+            Intent launchIntent = createLaunchIntent(launchCtx, multiMode);
+            if (!multiMode && threadKey != null && !threadKey.isEmpty()) {
+                launchIntent.putExtra(ScheduledMessages.OPEN_EXTRA, threadKey);
+                launchIntent.putExtra(ScheduledMessages.NAME_EXTRA, chatName == null ? "" : chatName);
+            }
+
+            if (hasDirectManifest) {
+                try {
+                    launchCtx.startActivity(launchIntent);
+                    return;
+                } catch (Throwable directErr) {
+                    Log.w(ScheduledMessages.LOG_TAG, "Direct ScheduledActivity start failed, trying fallback", directErr);
+                }
+            }
+
+            boolean hasScreenHost = launchCtx.getPackageManager().resolveActivity(launchIntent, 0) != null;
+            if (hasScreenHost) {
+                final long attemptAt = SystemClock.uptimeMillis();
+                try {
+                    launchCtx.startActivity(launchIntent);
+                    if (hostActivity != null) {
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            // If AppComponentFactory didn't intercept SCREEN_HOST on a cloned APK, open fullscreen dialog directly.
+                            if (ScheduledActivity.lastActiveUptimeMs < attemptAt - 50L) {
+                                showFallbackSchedulerDialog(hostActivity, multiMode, threadKey, chatName);
+                            }
+                        }, 420L);
+                    }
+                    return;
+                } catch (Throwable hostErr) {
+                    Log.w(ScheduledMessages.LOG_TAG, "Host activity launch failed, using fullscreen dialog", hostErr);
+                }
+            }
+
+            if (hostActivity != null) {
+                showFallbackSchedulerDialog(hostActivity, multiMode, threadKey, chatName);
+            }
         } catch (Throwable error) {
-            Log.e(ScheduledMessages.LOG_TAG, "Can't open Scheduled messages for chat", error);
+            Log.e(ScheduledMessages.LOG_TAG, "Can't open Scheduled messages screen", error);
+        }
+    }
+
+    private static void showFallbackSchedulerDialog(
+        Activity activity,
+        boolean multiMode,
+        String threadKey,
+        String chatName
+    ) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        Runnable showTask = () -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            Dialog existing = activeFallbackDialogRef.get();
+            if (existing != null && existing.isShowing()) return;
+
+            ScheduledUi ui = new ScheduledUi(activity);
+            Dialog dialog = new Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            activeFallbackDialogRef = new WeakReference<>(dialog);
+
+            Intent syntheticIntent = new Intent();
+            syntheticIntent.putExtra(ScheduledMessages.MULTI_EXTRA, multiMode);
+            if (!multiMode && threadKey != null && !threadKey.isEmpty()) {
+                syntheticIntent.putExtra(ScheduledMessages.OPEN_EXTRA, threadKey);
+                syntheticIntent.putExtra(ScheduledMessages.NAME_EXTRA, chatName == null ? "" : chatName);
+            }
+            boolean onlySheet = !multiMode && threadKey != null && !threadKey.isEmpty();
+
+            ScheduledUi.Host host = new ScheduledUi.Host() {
+                @Override public Context context() {
+                    return activity;
+                }
+                @Override public ScheduledUi ui() {
+                    return ui;
+                }
+                @Override public void startIntent(Intent intent) {
+                    activity.startActivity(intent);
+                }
+                @Override public void feedback(String message, int duration) {
+                    if (message != null && !message.isEmpty()) {
+                        Toast.makeText(activity, message, duration).show();
+                    }
+                }
+                @Override public void finishIfOnlyForASheet() {
+                    if (onlySheet && dialog.isShowing()) {
+                        dialog.dismiss();
+                    }
+                }
+                @Override public String appPackageName() {
+                    return activity.getPackageName();
+                }
+            };
+
+            ScheduledMessagesRow[] rowHolder = new ScheduledMessagesRow[1];
+            View root = ScheduledActivity.buildScreenRoot(host, syntheticIntent, null, dialog::dismiss, rowHolder);
+            dialog.setContentView(root);
+            Window win = dialog.getWindow();
+            if (win != null) {
+                win.setStatusBarColor(ui.surface);
+                win.setNavigationBarColor(ui.bg);
+            }
+            dialog.setOnDismissListener(d -> {
+                if (rowHolder[0] != null) rowHolder[0].destroy();
+                Dialog cur = activeFallbackDialogRef.get();
+                if (cur == d) activeFallbackDialogRef = new WeakReference<>(null);
+                attachTopClockButtonDelayed(activity);
+            });
+            dialog.show();
+        };
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            showTask.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(showTask);
         }
     }
 
@@ -389,20 +512,30 @@ public final class ScheduledMenuHook {
             try {
                 app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
                     @Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+                        if (guardSettingsRedirect(activity)) return;
+                        currentActivityRef = new WeakReference<>(activity);
                         wrapActivityWindow(activity);
                     }
                     @Override public void onActivityStarted(Activity activity) {
+                        if (guardSettingsRedirect(activity)) return;
+                        currentActivityRef = new WeakReference<>(activity);
                         wrapActivityWindow(activity);
                     }
                     @Override public void onActivityResumed(Activity activity) {
+                        if (guardSettingsRedirect(activity)) return;
+                        currentActivityRef = new WeakReference<>(activity);
                         wrapActivityWindow(activity);
+                        attachTopClockButtonDelayed(activity);
                     }
                     @Override public void onActivityPaused(Activity activity) {}
                     @Override public void onActivityStopped(Activity activity) {}
                     @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
                     @Override public void onActivityDestroyed(Activity activity) {
                         if (activity != null && activity.getWindow() != null) {
-                            WRAPPED_WINDOWS.remove(activity.getWindow());
+                            WRAPPED_PROXIES.remove(activity.getWindow());
+                        }
+                        if (currentActivityRef.get() == activity) {
+                            currentActivityRef = new WeakReference<>(null);
                         }
                     }
                 });
@@ -410,14 +543,161 @@ public final class ScheduledMenuHook {
                 Log.w(ScheduledMessages.LOG_TAG, "Can't register activity lifecycle callbacks", error);
             }
         }
-        if (WRAPPED_WINDOWS.isEmpty()) {
-            Runnable attachTask = ScheduledMenuHook::wrapActiveActivitiesNow;
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                attachTask.run();
-            } else {
-                new Handler(Looper.getMainLooper()).post(attachTask);
-            }
+        Runnable attachTask = ScheduledMenuHook::wrapActiveActivitiesNow;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            attachTask.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(attachTask);
         }
+    }
+
+    /** Prevents Messenger from landing on Settings when the user just tapped our Menu tab row. */
+    private static boolean guardSettingsRedirect(Activity activity) {
+        if (activity == null || activity instanceof ScheduledActivity) return false;
+        long elapsed = SystemClock.uptimeMillis() - lastOurMenuTapUptimeMs;
+        if (lastOurMenuTapUptimeMs <= 0L || elapsed > 2500L) return false;
+        if (isOurHostedActivity(activity)) return false;
+        if (!isMessengerSettingsActivity(activity)) return false;
+
+        lastOurMenuTapUptimeMs = 0L;
+        try {
+            activity.finish();
+        } catch (Throwable ignored) {}
+        new Handler(Looper.getMainLooper()).post(() -> openFromMenu(resolveActivity(null)));
+        return true;
+    }
+
+    private static boolean isOurHostedActivity(Activity activity) {
+        try {
+            Intent intent = activity.getIntent();
+            if (intent == null) return false;
+            intent.setExtrasClassLoader(ScheduledMenuHook.class.getClassLoader());
+            return HOST_SCREEN_VALUE.equals(intent.getStringExtra(HOST_SCREEN_EXTRA));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isMessengerSettingsActivity(Activity activity) {
+        String cls = activity.getClass().getName();
+        return cls.contains("NeuePreferenceActivity")
+            || cls.contains("MessagingSettings")
+            || cls.contains("SettingsActivity")
+            || cls.contains("PreferenceActivity")
+            || SCREEN_HOST.equals(cls);
+    }
+
+    private static boolean shouldShowTopClockButton(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
+        if (activity instanceof ScheduledActivity) return false;
+        if (isOurHostedActivity(activity)) return false;
+        Window window = activity.getWindow();
+        if (window == null || window.isFloating()) return false;
+        String cls = activity.getClass().getName();
+        if (cls.contains("Settings")
+            || cls.contains("Preference")
+            || cls.contains("Rtc")
+            || cls.contains("Call")
+            || cls.contains("Camera")
+            || cls.contains("MediaPicker")
+            || cls.contains("Splash")
+            || cls.contains("Lock")) {
+            return false;
+        }
+        return true;
+    }
+
+    private static void attachTopClockButtonDelayed(Activity activity) {
+        if (!shouldShowTopClockButton(activity)) return;
+        Window win = activity.getWindow();
+        if (win == null) return;
+        View decor = win.getDecorView();
+        if (decor == null) return;
+        decor.post(() -> attachTopClockButton(activity));
+    }
+
+    private static void attachTopClockButton(Activity activity) {
+        try {
+            if (!shouldShowTopClockButton(activity)) return;
+            Window window = activity.getWindow();
+            if (window == null) return;
+            View rawDecor = window.getDecorView();
+            if (!(rawDecor instanceof FrameLayout)) return;
+            FrameLayout decor = (FrameLayout) rawDecor;
+            int minHeightPx = Math.round(320f * activity.getResources().getDisplayMetrics().density);
+            if (decor.getHeight() > 0 && decor.getHeight() < minHeightPx) return;
+
+            View existing = decor.findViewWithTag(CLOCK_BUTTON_TAG);
+            if (existing instanceof FrameLayout) {
+                FrameLayout existingBtn = (FrameLayout) existing;
+                existingBtn.bringToFront();
+                refreshClockBadge(activity, existingBtn);
+                return;
+            }
+
+            FrameLayout clockBtn = ScheduledUi.createClockOverlayButton(activity, v -> openFromMenu(activity));
+            clockBtn.setTag(CLOCK_BUTTON_TAG);
+
+            float density = activity.getResources().getDisplayMetrics().density;
+            int statusTop = resolveStatusBarHeight(activity, decor);
+            int topPad = Math.round(8f * density);
+            int endMargin = Math.round(56f * density);
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END
+            );
+            lp.topMargin = statusTop + topPad;
+            lp.setMarginEnd(endMargin);
+
+            clockBtn.setOnApplyWindowInsetsListener((v, insets) -> {
+                int insetTop = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    insetTop = insets.getInsets(WindowInsets.Type.statusBars()).top;
+                } else {
+                    insetTop = insets.getSystemWindowInsetTop();
+                }
+                if (insetTop > 0) {
+                    ViewGroup.LayoutParams cur = v.getLayoutParams();
+                    if (cur instanceof FrameLayout.LayoutParams) {
+                        ((FrameLayout.LayoutParams) cur).topMargin = insetTop + topPad;
+                        v.setLayoutParams(cur);
+                    }
+                }
+                return insets;
+            });
+
+            decor.addView(clockBtn, lp);
+            decor.requestApplyInsets();
+            refreshClockBadge(activity, clockBtn);
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't attach top Clock overlay button", error);
+        }
+    }
+
+    private static void refreshClockBadge(Context context, FrameLayout clockBtn) {
+        try {
+            ScheduledMessages.ensureInitialized(context);
+            ScheduledMessages.listAsync(context, waiting -> ScheduledUi.updateClockOverlayBadge(clockBtn, waiting.size()));
+        } catch (Throwable ignored) {}
+    }
+
+    private static int resolveStatusBarHeight(Activity activity, View decor) {
+        try {
+            if (Build.VERSION.SDK_INT >= 23 && decor.getRootWindowInsets() != null) {
+                WindowInsets wi = decor.getRootWindowInsets();
+                int top = Build.VERSION.SDK_INT >= 30
+                    ? wi.getInsets(WindowInsets.Type.statusBars()).top
+                    : wi.getSystemWindowInsetTop();
+                if (top > 0) return top;
+            }
+            int resId = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) {
+                return activity.getResources().getDimensionPixelSize(resId);
+            }
+        } catch (Throwable ignored) {}
+        return Math.round(28f * activity.getResources().getDisplayMetrics().density);
     }
 
     private static void wrapActiveActivitiesNow() {
@@ -435,7 +715,10 @@ public final class ScheduledMenuHook {
                 actField.setAccessible(true);
                 Object actObj = actField.get(record);
                 if (actObj instanceof Activity) {
-                    wrapActivityWindow((Activity) actObj);
+                    Activity act = (Activity) actObj;
+                    currentActivityRef = new WeakReference<>(act);
+                    wrapActivityWindow(act);
+                    attachTopClockButtonDelayed(act);
                 }
             }
         } catch (Throwable ignored) {}
@@ -445,10 +728,13 @@ public final class ScheduledMenuHook {
         if (activity == null || activity.isFinishing()) return;
         if (activity instanceof ScheduledActivity) return;
         Window window = activity.getWindow();
-        if (window == null || Boolean.TRUE.equals(WRAPPED_WINDOWS.get(window))) return;
-        Window.Callback original = window.getCallback();
-        if (original == null) return;
+        if (window == null) return;
+        Window.Callback current = window.getCallback();
+        if (current == null) return;
+        Window.Callback existingProxy = WRAPPED_PROXIES.get(window);
+        if (current == existingProxy) return;
 
+        final Window.Callback original = current;
         final float[] touchState = new float[4]; // [downX, downY, downOnOurRow(0/1), movedTooFar(0/1)]
         final int touchSlopSq = ViewConfiguration.get(activity).getScaledTouchSlop()
             * ViewConfiguration.get(activity).getScaledTouchSlop();
@@ -464,13 +750,17 @@ public final class ScheduledMenuHook {
                     touchState[0] = ev.getRawX();
                     touchState[1] = ev.getRawY();
                     touchState[3] = 0f;
-                    touchState[2] = (menuRowInjected && isPointOnOurMenuRow(activity, touchState[0], touchState[1])) ? 1f : 0f;
+                    touchState[2] = isPointOnOurMenuRow(activity, touchState[0], touchState[1]) ? 1f : 0f;
+                    if (touchState[2] == 1f) {
+                        lastOurMenuTapUptimeMs = SystemClock.uptimeMillis();
+                    }
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     if (touchState[2] == 1f && touchState[3] == 0f) {
                         float dx = ev.getRawX() - touchState[0];
                         float dy = ev.getRawY() - touchState[1];
                         if ((dx * dx + dy * dy) > touchSlopSq) {
                             touchState[3] = 1f;
+                            lastOurMenuTapUptimeMs = 0L;
                         }
                     }
                 } else if (action == MotionEvent.ACTION_CANCEL) {
@@ -479,7 +769,6 @@ public final class ScheduledMenuHook {
                 } else if (action == MotionEvent.ACTION_UP) {
                     boolean shouldOpen = touchState[2] == 1f
                         && touchState[3] == 0f
-                        && menuRowInjected
                         && isPointOnOurMenuRow(activity, ev.getRawX(), ev.getRawY());
                     touchState[2] = 0f;
                     touchState[3] = 0f;
@@ -506,8 +795,8 @@ public final class ScheduledMenuHook {
                 new Class<?>[]{Window.Callback.class},
                 handler
             );
+            WRAPPED_PROXIES.put(window, wrapper);
             window.setCallback(wrapper);
-            WRAPPED_WINDOWS.put(window, Boolean.TRUE);
         } catch (Throwable error) {
             Log.w(ScheduledMessages.LOG_TAG, "Can't wrap window callback", error);
         }
@@ -533,6 +822,12 @@ public final class ScheduledMenuHook {
             int[] tmpLoc = new int[2];
             collectHitPath(decor, rawX, rawY, tmpLoc, hitPath);
             if (hitPath.isEmpty()) return false;
+
+            for (int i = hitPath.size() - 1; i >= 0; i--) {
+                View hv = hitPath.get(i);
+                if (CLOCK_BUTTON_TAG.equals(hv.getTag())) return false;
+                if (MENU_ROW_MARKER.equals(hv.getTag())) return true;
+            }
 
             float density = activity.getResources().getDisplayMetrics().density;
             int maxRowHeight = Math.round(136f * density);
@@ -665,10 +960,7 @@ public final class ScheduledMenuHook {
             for (int hop = 0; hop < 3 && cls != null && cls != ViewGroup.class && cls != View.class; hop++) {
                 for (Field f : cls.getDeclaredFields()) {
                     if (Modifier.isStatic(f.getModifiers())) continue;
-                    String fn = f.getName();
-                    if (!fn.contains("Mount") && !fn.contains("Drawable") && !fn.contains("Text") && !fn.contains("Content")) {
-                        continue;
-                    }
+                    // Scan all fields regardless of obfuscated R8/Redex field name (e.g. A00, A01)
                     try {
                         f.setAccessible(true);
                         Object val = f.get(view);
@@ -819,49 +1111,236 @@ public final class ScheduledMenuHook {
 
     /**
      * Adds our single-chat "Schedule a message" row (ROW_ID 0x43530001) to the chat long-press menu.
-     * Uses reflection so this package has zero compile-time dependency on HushMessenger classes.
+     * Supports ArrayList, List, ImmutableList & Builder, plus cloning existing row items when Messenger changes builders.
      */
     public static void injectChatLongPressRow(Object target, ArrayList<Object> rows) {
+        injectChatLongPressList(target, rows);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static List injectChatLongPressList(Object target, List rows) {
         try {
-            if (target == null || rows == null) return;
+            if (rows == null) return null;
+            Context context = resolveContext();
+            if (context == null || !ScheduledMessages.ready()) return rows;
+            ScheduledMessages.ensureInitialized(context);
+            cacheLongPressedThread(context, target);
+
+            for (Object existing : rows) {
+                if (isOurChatRow(existing)) return rows;
+            }
+
+            Object row = buildOrCloneChatRow(target, rows, context);
+            if (row == null) return rows;
+
+            int place = Math.min(rows.size(), 4);
+            try {
+                rows.add(place, row);
+                return rows;
+            } catch (UnsupportedOperationException immutable) {
+                ArrayList<Object> copy = new ArrayList<>(rows);
+                copy.add(place, row);
+                return rows.getClass().getName().contains("ImmutableList") ? toImmutableList(copy) : copy;
+            }
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't add chat long-press Schedule row", error);
+            return rows;
+        }
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static List injectChatLongPressImmutableList(Object target, List rows) {
+        List updated = injectChatLongPressList(target, rows);
+        if (updated == null) return null;
+        if (!updated.getClass().getName().contains("ImmutableList")) {
+            return toImmutableList(updated);
+        }
+        return updated;
+    }
+
+    public static void injectChatLongPressBuilder(Object target, Object builder) {
+        try {
+            if (builder == null) return;
             Context context = resolveContext();
             if (context == null || !ScheduledMessages.ready()) return;
             ScheduledMessages.ensureInitialized(context);
+            cacheLongPressedThread(context, target);
 
-            for (Object existing : rows) {
-                if (hasIntFieldValue(existing, ScheduledMessages.ROW_ID)) return;
+            Object[] elements = extractBuilderElements(builder);
+            ArrayList<Object> current = new ArrayList<>();
+            if (elements != null) {
+                for (Object el : elements) {
+                    if (el != null) {
+                        if (isOurChatRow(el)) return;
+                        current.add(el);
+                    }
+                }
             }
-
-            Object row = buildChatActionRow(
-                target,
-                ScheduledMessages.ROW_ID,
-                ScheduledMessages.ROW_NAME,
-                ScheduledUi.str(context, "scheduled_messages_row"),
-                "CALENDAR",
-                "CLOCK"
-            );
+            Object row = buildOrCloneChatRow(target, current, context);
             if (row == null) return;
-            int place = Math.min(rows.size(), 4);
-            rows.add(place, row);
+            Method addMethod = builder.getClass().getMethod("add", Object.class);
+            addMethod.invoke(builder, row);
         } catch (Throwable error) {
-            Log.w(ScheduledMessages.LOG_TAG, "Can't add chat long-press Schedule row", error);
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject chat long-press builder row", error);
         }
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static Object buildOrCloneChatRow(Object target, List existingRows, Context context) {
+        Object row = target != null ? buildChatActionRow(
+            target,
+            ScheduledMessages.ROW_ID,
+            ScheduledMessages.ROW_NAME,
+            ScheduledUi.str(context, "scheduled_messages_row"),
+            "CALENDAR",
+            "CLOCK"
+        ) : null;
+        if (row != null) {
+            OUR_ROWS.put(row, Boolean.TRUE);
+            return row;
+        }
+        if (existingRows != null && !existingRows.isEmpty()) {
+            for (Object candidate : existingRows) {
+                if (candidate == null) continue;
+                Object cloned = cloneChatActionRow(context, target, candidate);
+                if (cloned != null) return cloned;
+            }
+        }
+        return null;
+    }
+
+    private static void cacheLongPressedThread(Context context, Object target) {
+        if (target == null) return;
+        try {
+            Object summary = findSummaryObject(target);
+            if (summary != null) {
+                String tk = extractThreadKey(summary);
+                if (tk != null && !tk.isEmpty()) {
+                    lastLongPressedThreadKey = tk;
+                    lastLongPressedThreadName = ChatLookup.resolvePreferredName(context, tk, extractRawName(summary));
+                    lastLongPressedUptimeMs = SystemClock.uptimeMillis();
+                }
+                return;
+            }
+            String directTk = extractThreadKey(target);
+            if (directTk != null && !directTk.isEmpty()) {
+                lastLongPressedThreadKey = directTk;
+                lastLongPressedThreadName = ChatLookup.resolvePreferredName(context, directTk, extractRawName(target));
+                lastLongPressedUptimeMs = SystemClock.uptimeMillis();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isOurChatRow(Object obj) {
+        if (obj == null) return false;
+        if (hasIntFieldValue(obj, ScheduledMessages.ROW_ID)) return true;
+        return menuMentionsRowName(obj, ScheduledMessages.ROW_NAME);
+    }
+
+    private static Object cloneChatActionRow(Context context, Object menuOwner, Object template) {
+        Class<?> cls = template.getClass();
+        Field[] fields = cls.getDeclaredFields();
+        Constructor<?>[] ctors = cls.getDeclaredConstructors();
+        String label = ScheduledUi.str(context, "scheduled_messages_row");
+        for (Constructor<?> ctor : ctors) {
+            try {
+                ctor.setAccessible(true);
+                Class<?>[] pTypes = ctor.getParameterTypes();
+                Object[] args = new Object[pTypes.length];
+                int titleIdx = findBestTitleParamIndex(pTypes, template, fields);
+                int intIdReplaced = 0;
+                boolean clickReplaced = false;
+
+                for (int i = 0; i < pTypes.length; i++) {
+                    Class<?> pt = pTypes[i];
+                    Object sample = findFieldValueMatching(template, fields, pt, i);
+                    if (pt == String.class) {
+                        if (i == titleIdx) {
+                            args[i] = label;
+                        } else if (sample instanceof String && looksLikeSlugId((String) sample)) {
+                            args[i] = ScheduledMessages.ROW_NAME;
+                        } else {
+                            args[i] = sample;
+                        }
+                    } else if (pt == int.class && intIdReplaced == 0 && sample instanceof Integer && ((Integer) sample) > 0) {
+                        args[i] = ScheduledMessages.ROW_ID;
+                        intIdReplaced++;
+                    } else if (isClickCallbackType(pt) && !clickReplaced) {
+                        args[i] = createSingleChatClickProxy(pt, context, menuOwner);
+                        clickReplaced = true;
+                    } else {
+                        args[i] = sample != null ? sample : defaultPrimitive(pt);
+                    }
+                }
+                Object built = ctor.newInstance(args);
+                for (Field f : fields) {
+                    if (Modifier.isStatic(f.getModifiers())) continue;
+                    f.setAccessible(true);
+                    if (f.getType() == int.class && intIdReplaced == 0) {
+                        f.setInt(built, ScheduledMessages.ROW_ID);
+                        intIdReplaced++;
+                    } else if (!clickReplaced && isClickCallbackType(f.getType())) {
+                        f.set(built, createSingleChatClickProxy(f.getType(), context, menuOwner));
+                        clickReplaced = true;
+                    }
+                }
+                return built;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static Object createSingleChatClickProxy(Class<?> iface, Context context, Object menuOwner) {
+        InvocationHandler handler = (proxy, method, args) -> {
+            String mName = method.getName();
+            if ("equals".equals(mName)) return proxy == (args != null && args.length > 0 ? args[0] : null);
+            if ("hashCode".equals(mName)) return System.identityHashCode(proxy);
+            if ("toString".equals(mName)) return ScheduledMessages.ROW_NAME;
+            if (!handleChatLongPressTapArgs(menuOwner, args != null && args.length > 0 ? args[0] : null)) {
+                if (lastLongPressedThreadKey != null && !lastLongPressedThreadKey.isEmpty()) {
+                    openForSingleChat(context, lastLongPressedThreadKey, lastLongPressedThreadName);
+                }
+            }
+            return defaultPrimitive(method.getReturnType());
+        };
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface}, handler);
     }
 
     /** Handles tap on our chat long-press row (0x43530001). Returns true when consumed. */
     public static boolean handleChatLongPressTap(Object menu) {
+        return handleChatLongPressTapArgs(menu, null);
+    }
+
+    public static boolean handleChatLongPressTapArgs(Object arg0, Object arg1) {
         try {
-            if (menu == null) return false;
             Context context = resolveContext();
             if (context == null) return false;
-            if (!hasIntFieldValue(menu, ScheduledMessages.ROW_ID) && !menuMentionsRowName(menu, ScheduledMessages.ROW_NAME)) {
-                return false;
+            boolean isOurTap = isOurChatRow(arg0) || isOurChatRow(arg1);
+            if (!isOurTap) return false;
+
+            Object summary = arg0 != null ? findSummaryObject(arg0) : null;
+            if (summary == null && arg1 != null) summary = findSummaryObject(arg1);
+            String threadKey = summary != null ? extractThreadKey(summary) : null;
+            String rawName = summary != null ? extractRawName(summary) : "";
+
+            if ((threadKey == null || threadKey.isEmpty()) && arg0 != null) {
+                threadKey = extractThreadKey(arg0);
+                if (rawName.isEmpty()) rawName = extractRawName(arg0);
             }
-            Object summary = findSummaryObject(menu);
-            if (summary == null) return false;
-            String threadKey = extractThreadKey(summary);
+            if ((threadKey == null || threadKey.isEmpty()) && arg1 != null) {
+                threadKey = extractThreadKey(arg1);
+                if (rawName.isEmpty()) rawName = extractRawName(arg1);
+            }
+            if ((threadKey == null || threadKey.isEmpty())
+                && (SystemClock.uptimeMillis() - lastLongPressedUptimeMs) < 15000L
+                && lastLongPressedThreadKey != null
+                && !lastLongPressedThreadKey.isEmpty()) {
+                threadKey = lastLongPressedThreadKey;
+                rawName = lastLongPressedThreadName == null ? "" : lastLongPressedThreadName;
+            }
             if (threadKey == null || threadKey.isEmpty()) return false;
-            String preferredName = ChatLookup.resolvePreferredName(context, threadKey, extractRawName(summary));
+
+            String preferredName = ChatLookup.resolvePreferredName(context, threadKey, rawName);
             openForSingleChat(context, threadKey, preferredName);
             return true;
         } catch (Throwable error) {
@@ -870,7 +1349,37 @@ public final class ScheduledMenuHook {
         }
     }
 
+    private static Activity resolveActivity(Context ctx) {
+        if (ctx instanceof Activity) return (Activity) ctx;
+        Activity cached = currentActivityRef.get();
+        if (cached != null && !cached.isFinishing() && !cached.isDestroyed()) return cached;
+        try {
+            Class<?> atClass = Class.forName("android.app.ActivityThread");
+            Object thread = atClass.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) return null;
+            Field activitiesField = atClass.getDeclaredField("mActivities");
+            activitiesField.setAccessible(true);
+            Object mapObj = activitiesField.get(thread);
+            if (!(mapObj instanceof Map)) return null;
+            for (Object record : ((Map<?, ?>) mapObj).values()) {
+                if (record == null) continue;
+                Field pausedField = record.getClass().getDeclaredField("paused");
+                pausedField.setAccessible(true);
+                boolean paused = pausedField.getBoolean(record);
+                Field actField = record.getClass().getDeclaredField("activity");
+                actField.setAccessible(true);
+                Object actObj = actField.get(record);
+                if (actObj instanceof Activity && !(actObj instanceof ScheduledActivity) && !paused) {
+                    return (Activity) actObj;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private static Context resolveContext() {
+        Activity act = currentActivityRef.get();
+        if (act != null && !act.isFinishing()) return act;
         if (ScheduledMessages.appContext != null) return ScheduledMessages.appContext;
         if (application != null) return application.getApplicationContext();
         try {

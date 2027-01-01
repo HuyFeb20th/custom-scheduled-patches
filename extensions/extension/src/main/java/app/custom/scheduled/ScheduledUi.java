@@ -2,6 +2,7 @@ package app.custom.scheduled;
 
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -23,6 +24,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -33,6 +35,15 @@ import java.util.Locale;
  * Uses zero Android res/ XML IDs so it can NEVER trigger a resource conflict with HushMessenger.
  */
 final class ScheduledUi {
+    interface Host {
+        Context context();
+        ScheduledUi ui();
+        void startIntent(Intent intent);
+        void feedback(String message, int duration);
+        void finishIfOnlyForASheet();
+        String appPackageName();
+    }
+
     final Context context;
     final boolean largeText;
 
@@ -322,6 +333,84 @@ final class ScheduledUi {
 
         void show() {
             dialog.show();
+        }
+    }
+
+    /** Creates the circular Dark Mode Clock overlay button anchored in Messenger's top-right corner. */
+    static FrameLayout createClockOverlayButton(Context context, View.OnClickListener onClick) {
+        ScheduledUi ui = new ScheduledUi(context);
+        FrameLayout wrapper = new FrameLayout(context);
+        wrapper.setClickable(true);
+        wrapper.setFocusable(true);
+        wrapper.setElevation(ui.dp(12));
+        wrapper.setContentDescription(menuRowLabel(context));
+        wrapper.setOnClickListener(onClick);
+
+        int circlePx = ui.dp(38);
+        View circle = new View(context) {
+            private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            {
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setColor(ui.surface);
+                ringPaint.setStyle(Paint.Style.STROKE);
+                ringPaint.setStrokeWidth(ui.dp(1.4f));
+                ringPaint.setColor(ui.accent);
+                iconPaint.setStyle(Paint.Style.STROKE);
+                iconPaint.setStrokeCap(Paint.Cap.ROUND);
+                iconPaint.setStrokeWidth(ui.dp(1.8f));
+                iconPaint.setColor(ui.text);
+            }
+
+            @Override protected void onDraw(Canvas canvas) {
+                float cx = getWidth() / 2f;
+                float cy = getHeight() / 2f;
+                float r = Math.min(cx, cy) - ui.dp(1.5f);
+                canvas.drawCircle(cx, cy, r, fillPaint);
+                canvas.drawCircle(cx, cy, r, ringPaint);
+
+                float dialR = r * 0.56f;
+                canvas.drawCircle(cx, cy, dialR, iconPaint);
+                // 10:10-like / 12 -> 3 clock hands for instant recognition
+                canvas.drawLine(cx, cy, cx, cy - dialR * 0.55f, iconPaint);
+                canvas.drawLine(cx, cy, cx + dialR * 0.45f, cy + dialR * 0.2f, iconPaint);
+            }
+        };
+        FrameLayout.LayoutParams circleParams = new FrameLayout.LayoutParams(circlePx, circlePx);
+        circleParams.gravity = Gravity.CENTER;
+        wrapper.addView(circle, circleParams);
+
+        TextView badge = new TextView(context);
+        badge.setTag("custom_scheduled_clock_badge");
+        badge.setTextColor(Color.WHITE);
+        badge.setTextSize(9.5f);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(ui.dp(4), ui.dp(1), ui.dp(4), ui.dp(1));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(ui.accentPressed);
+        badgeBg.setCornerRadius(ui.dp(8));
+        badge.setBackground(badgeBg);
+        badge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(-2, -2);
+        badgeParams.gravity = Gravity.TOP | Gravity.END;
+        wrapper.addView(badge, badgeParams);
+
+        return wrapper;
+    }
+
+    static void updateClockOverlayBadge(FrameLayout overlay, int count) {
+        if (overlay == null) return;
+        View badgeView = overlay.findViewWithTag("custom_scheduled_clock_badge");
+        if (!(badgeView instanceof TextView)) return;
+        TextView badge = (TextView) badgeView;
+        if (count <= 0) {
+            badge.setVisibility(View.GONE);
+        } else {
+            badge.setText(count > 99 ? "99+" : String.valueOf(count));
+            badge.setVisibility(View.VISIBLE);
         }
     }
 

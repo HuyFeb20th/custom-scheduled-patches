@@ -55,7 +55,7 @@ final class ScheduledMessagesRow {
     /** How far ahead a new message starts, so the first time shown is one that can be scheduled as it is. */
     static final long FIRST_PICK_MS = 60L * 60_000L;
 
-    private final ScheduledActivity page;
+    private final ScheduledUi.Host page;
     private LinearLayout list;
     private LinearLayout recipientsBox;
     private TextView recipientsHeader;
@@ -72,6 +72,10 @@ final class ScheduledMessagesRow {
     private boolean switchingDialog;
 
     ScheduledMessagesRow(ScheduledActivity page) {
+        this((ScheduledUi.Host) page);
+    }
+
+    ScheduledMessagesRow(ScheduledUi.Host page) {
         this.page = page;
     }
 
@@ -80,28 +84,29 @@ final class ScheduledMessagesRow {
     }
 
     void addTo(LinearLayout content) {
-        list = page.ui.column();
+        list = page.ui().column();
         list.setTag("scheduled_messages_list");
-        page.ui.add(content, list, 0);
+        page.ui().add(content, list, 0);
         fill(null);
     }
 
     /** Filled asynchronously from background storage so up to 500 items never block the main thread. */
     void fill(String focusTag) {
         if (list == null) return;
-        ScheduledMessages.listAsync(page, waiting -> renderList(waiting, focusTag));
+        ScheduledMessages.listAsync(page.context(), waiting -> renderList(waiting, focusTag));
     }
 
     private void renderList(List<ScheduledMessages.Waiting> waiting, String focusTag) {
         if (list == null) return;
         list.removeAllViews();
-        ScheduledUi ui = page.ui;
+        ScheduledUi ui = page.ui();
+        Context ctx = page.context();
 
         // Header bar with count (out of 500) + New multi-recipient button when opened from Menu tab
         LinearLayout headerRow = ui.row();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView count = ui.text(
-            ScheduledUi.str(page, "scheduled_messages_count", waiting.size(), ScheduledMessages.MAX_WAITING),
+            ScheduledUi.str(ctx, "scheduled_messages_count", waiting.size(), ScheduledMessages.MAX_WAITING),
             13,
             ui.muted,
             false
@@ -111,7 +116,7 @@ final class ScheduledMessagesRow {
         headerRow.addView(count, countParams);
 
         if (multiMode) {
-            Button create = ui.primaryButton(ScheduledUi.str(page, "scheduled_messages_new_multi"));
+            Button create = ui.primaryButton(ScheduledUi.str(ctx, "scheduled_messages_new_multi"));
             create.setTag("scheduled_messages_new_multi");
             create.setOnClickListener(view -> openMultiRecipientPicker());
             LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(-2, -2);
@@ -119,18 +124,18 @@ final class ScheduledMessagesRow {
         }
         ui.add(list, headerRow, 4);
 
-        if (!ScheduledMessages.exactAlarms(page)) {
-            TextView late = ui.notice(ScheduledUi.str(page, "scheduled_messages_exact_help"), true);
+        if (!ScheduledMessages.exactAlarms(ctx)) {
+            TextView late = ui.notice(ScheduledUi.str(ctx, "scheduled_messages_exact_help"), true);
             late.setTag("scheduled_messages_exact_help");
             ui.add(list, late, 10);
-            Button allow = ui.button(ScheduledUi.str(page, "scheduled_messages_exact"));
+            Button allow = ui.button(ScheduledUi.str(ctx, "scheduled_messages_exact"));
             allow.setTag("scheduled_messages_exact");
             allow.setOnClickListener(view -> allowExact());
             ui.add(list, allow, 8);
         }
 
         if (waiting.isEmpty()) {
-            TextView none = ui.text(ScheduledUi.str(page, "scheduled_messages_none"), 13, ui.muted, false);
+            TextView none = ui.text(ScheduledUi.str(ctx, "scheduled_messages_none"), 13, ui.muted, false);
             none.setTag("scheduled_messages_none");
             ui.add(list, none, 16);
         }
@@ -147,8 +152,9 @@ final class ScheduledMessagesRow {
     }
 
     private void addMessage(ScheduledMessages.Waiting message) {
-        ScheduledUi ui = page.ui;
-        String resolvedChat = message.name.isEmpty() ? ScheduledUi.str(page, "hidden_chats_unnamed") : message.name;
+        ScheduledUi ui = page.ui();
+        Context ctx = page.context();
+        String resolvedChat = message.name.isEmpty() ? ScheduledUi.str(ctx, "hidden_chats_unnamed") : message.name;
 
         LinearLayout block = ui.cardColumn();
         block.setTag("scheduled_messages_item_" + message.id);
@@ -160,7 +166,7 @@ final class ScheduledMessagesRow {
         ImageView avatar = ui.avatarView(40);
         avatar.setTag("scheduled_messages_avatar_" + message.id);
         avatar.setImageDrawable(ui.defaultAvatarDrawable(resolvedChat, 40));
-        ChatLookup.loadAvatarAsync(page, message.avatarKey, resolvedChat, avatar, 40);
+        ChatLookup.loadAvatarAsync(ctx, message.avatarKey, resolvedChat, avatar, 40);
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40));
         avatarParams.setMarginEnd(ui.dp(12));
         topRow.addView(avatar, avatarParams);
@@ -172,7 +178,7 @@ final class ScheduledMessagesRow {
         meta.addView(titleView);
 
         TextView when = ui.text(
-            ScheduledUi.str(page, message.missed ? "scheduled_messages_missed" : "scheduled_messages_at", when(message.at)),
+            ScheduledUi.str(ctx, message.missed ? "scheduled_messages_missed" : "scheduled_messages_at", when(message.at)),
             12,
             message.missed ? ui.warning : ui.muted,
             false
@@ -196,23 +202,23 @@ final class ScheduledMessagesRow {
         LinearLayout buttons = ui.row();
         buttons.setGravity(Gravity.END);
 
-        String editLabel = ScheduledUi.str(page, "scheduled_messages_edit");
+        String editLabel = ScheduledUi.str(ctx, "scheduled_messages_edit");
         Button edit = ui.button(editLabel);
         edit.setTag("scheduled_messages_edit_" + message.id);
         edit.setContentDescription(editLabel + ", " + resolvedChat);
         edit.setOnClickListener(view -> showEdit(message));
 
-        String cancelLabel = ScheduledUi.str(page, message.missed ? "scheduled_messages_remove" : "scheduled_messages_cancel");
+        String cancelLabel = ScheduledUi.str(ctx, message.missed ? "scheduled_messages_remove" : "scheduled_messages_cancel");
         Button cancel = ui.destructiveButton(cancelLabel);
         cancel.setTag("scheduled_messages_cancel_" + message.id);
         cancel.setContentDescription(cancelLabel + ", " + resolvedChat);
         cancel.setOnClickListener(view -> {
             cancel.setEnabled(false);
-            ScheduledMessages.cancelAsync(page, message.id, done -> {
+            ScheduledMessages.cancelAsync(ctx, message.id, done -> {
                 fill(null);
                 page.feedback(
                     ScheduledUi.str(
-                        page,
+                        ctx,
                         !done ? "scheduled_messages_cancel_failed"
                             : message.missed ? "scheduled_messages_removed"
                             : "scheduled_messages_canceled"
@@ -240,28 +246,29 @@ final class ScheduledMessagesRow {
 
     void openMultiRecipientPicker(List<ChatLookup.ChatTarget> preselected, String preserveDraft, long preserveAt) {
         if (pickerOpen != null) pickerOpen.dialog.dismiss();
-        ScheduledUi ui = page.ui;
+        ScheduledUi ui = page.ui();
+        Context ctx = page.context();
         ScheduledUi.DarkDialog picker = new ScheduledUi.DarkDialog(
-            page,
+            ctx,
             ui,
-            ScheduledUi.str(page, "scheduled_messages_pick_title"),
-            ScheduledUi.str(page, "scheduled_messages_pick_subtitle")
+            ScheduledUi.str(ctx, "scheduled_messages_pick_title"),
+            ScheduledUi.str(ctx, "scheduled_messages_pick_subtitle")
         );
         pickerOpen = picker;
 
-        EditText search = ui.field(ScheduledUi.str(page, "scheduled_messages_pick_search"), 80, true);
+        EditText search = ui.field(ScheduledUi.str(ctx, "scheduled_messages_pick_search"), 80, true);
         search.setTag("scheduled_messages_pick_search");
         ui.add(picker.body, search, 0);
 
         LinearLayout toolbar = ui.row();
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView selectedCount = ui.text(ScheduledUi.str(page, "scheduled_messages_selected", 0), 12, ui.muted, false);
+        TextView selectedCount = ui.text(ScheduledUi.str(ctx, "scheduled_messages_selected", 0), 12, ui.muted, false);
         toolbar.addView(selectedCount, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button toggleAll = ui.button(ScheduledUi.str(page, "scheduled_messages_select_all"));
+        Button toggleAll = ui.button(ScheduledUi.str(ctx, "scheduled_messages_select_all"));
         toolbar.addView(toggleAll, new LinearLayout.LayoutParams(-2, -2));
         ui.add(picker.body, toolbar, 8);
 
-        ScrollView scroll = new ScrollView(page);
+        ScrollView scroll = new ScrollView(ctx);
         scroll.setFillViewport(true);
         LinearLayout rowsContainer = ui.column();
         scroll.addView(rowsContainer, new LinearLayout.LayoutParams(-1, -2));
@@ -269,7 +276,7 @@ final class ScheduledMessagesRow {
         scrollParams.topMargin = ui.dp(8);
         picker.body.addView(scroll, scrollParams);
 
-        TextView loading = ui.text(ScheduledUi.str(page, "scheduled_messages_loading_chats"), 13, ui.muted, false);
+        TextView loading = ui.text(ScheduledUi.str(ctx, "scheduled_messages_loading_chats"), 13, ui.muted, false);
         rowsContainer.addView(loading);
 
         final List<ChatLookup.ChatTarget> allTargets = new ArrayList<>();
@@ -283,9 +290,9 @@ final class ScheduledMessagesRow {
         }
 
         final Runnable updateCountAndLabel = () -> {
-            selectedCount.setText(ScheduledUi.str(page, "scheduled_messages_selected", selected.size()));
+            selectedCount.setText(ScheduledUi.str(ctx, "scheduled_messages_selected", selected.size()));
             boolean allSelected = !allTargets.isEmpty() && selected.size() == allTargets.size();
-            toggleAll.setText(ScheduledUi.str(page, allSelected ? "scheduled_messages_clear_all" : "scheduled_messages_select_all"));
+            toggleAll.setText(ScheduledUi.str(ctx, allSelected ? "scheduled_messages_clear_all" : "scheduled_messages_select_all"));
         };
 
         final Runnable renderChoices = () -> {
@@ -304,7 +311,7 @@ final class ScheduledMessagesRow {
 
                 ImageView avatar = ui.avatarView(38);
                 avatar.setImageDrawable(ui.defaultAvatarDrawable(label, 38));
-                ChatLookup.loadAvatarAsync(page, target.thread, label, avatar, 38);
+                ChatLookup.loadAvatarAsync(ctx, target.thread, label, avatar, 38);
                 LinearLayout.LayoutParams avParams = new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38));
                 avParams.setMarginEnd(ui.dp(10));
                 row.addView(avatar, avParams);
@@ -317,10 +324,10 @@ final class ScheduledMessagesRow {
 
                 // Quiet subtitle showing type (group vs direct) or original name when nickname differs
                 String sub = target.hasNicknameOverride()
-                    ? ScheduledUi.str(page, "scheduled_messages_nickname_hint", target.originalName)
+                    ? ScheduledUi.str(ctx, "scheduled_messages_nickname_hint", target.originalName)
                     : target.isGroup
-                        ? ScheduledUi.str(page, "scheduled_messages_group_label")
-                        : ScheduledUi.str(page, "scheduled_messages_direct_label");
+                        ? ScheduledUi.str(ctx, "scheduled_messages_group_label")
+                        : ScheduledUi.str(ctx, "scheduled_messages_direct_label");
                 TextView secondary = ui.text(sub, 11, ui.muted, false);
                 secondary.setSingleLine(true);
                 secondary.setEllipsize(TextUtils.TruncateAt.END);
@@ -340,7 +347,7 @@ final class ScheduledMessagesRow {
                 ui.add(rowsContainer, row, 4);
             }
             if (shown == 0) {
-                rowsContainer.addView(ui.text(ScheduledUi.str(page, "scheduled_messages_pick_empty"), 13, ui.muted, false));
+                rowsContainer.addView(ui.text(ScheduledUi.str(ctx, "scheduled_messages_pick_empty"), 13, ui.muted, false));
             }
         };
 
@@ -362,21 +369,21 @@ final class ScheduledMessagesRow {
             }
         });
 
-        ChatLookup.loadLocalChatsAsync(page, loaded -> {
+        ChatLookup.loadLocalChatsAsync(ctx, loaded -> {
             allTargets.clear();
             allTargets.addAll(loaded);
             updateCountAndLabel.run();
             renderChoices.run();
         });
 
-        Button close = ui.button(ScheduledUi.str(page, "scheduled_messages_close"));
+        Button close = ui.button(ScheduledUi.str(ctx, "scheduled_messages_close"));
         close.setOnClickListener(v -> picker.dialog.dismiss());
         picker.action(close);
 
-        Button next = ui.primaryButton(ScheduledUi.str(page, "scheduled_messages_continue"));
+        Button next = ui.primaryButton(ScheduledUi.str(ctx, "scheduled_messages_continue"));
         next.setOnClickListener(v -> {
             if (selected.isEmpty()) {
-                page.feedback(ScheduledUi.str(page, "scheduled_messages_no_target"), Toast.LENGTH_SHORT);
+                page.feedback(ScheduledUi.str(ctx, "scheduled_messages_no_target"), Toast.LENGTH_SHORT);
                 return;
             }
             List<ChatLookup.ChatTarget> chosen = new ArrayList<>(selected.values());
@@ -395,15 +402,15 @@ final class ScheduledMessagesRow {
     private void allowExact() {
         if (Build.VERSION.SDK_INT < 31) return;
         try {
-            page.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                Uri.parse("package:" + page.getPackageName())));
+            page.startIntent(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:" + page.appPackageName())));
         } catch (ActivityNotFoundException | SecurityException missing) {
-            page.feedback(ScheduledUi.str(page, "scheduled_messages_exact_missing"), Toast.LENGTH_SHORT);
+            page.feedback(ScheduledUi.str(page.context(), "scheduled_messages_exact_missing"), Toast.LENGTH_SHORT);
         }
     }
 
     String when(long timestamp) {
-        return DateUtils.formatDateTime(page, timestamp, DateUtils.FORMAT_SHOW_WEEKDAY | DateUtils.FORMAT_SHOW_DATE
+        return DateUtils.formatDateTime(page.context(), timestamp, DateUtils.FORMAT_SHOW_WEEKDAY | DateUtils.FORMAT_SHOW_DATE
             | DateUtils.FORMAT_SHOW_TIME | DateUtils.FORMAT_ABBREV_WEEKDAY | DateUtils.FORMAT_ABBREV_MONTH);
     }
 
@@ -437,7 +444,7 @@ final class ScheduledMessagesRow {
             showInternal(single.thread, single.displayName(), draft, pickedAt, null, new ArrayList<>(targets));
             return;
         }
-        String summary = ScheduledUi.str(page, "scheduled_messages_multi_to", targets.size());
+        String summary = ScheduledUi.str(page.context(), "scheduled_messages_multi_to", targets.size());
         showInternal(targets.get(0).thread, summary, draft, pickedAt, null, new ArrayList<>(targets));
     }
 
@@ -466,32 +473,33 @@ final class ScheduledMessagesRow {
         saving = false;
         at = pickedAt > 0 ? pickedAt : firstPick(ScheduledMessages.clock.getAsLong());
 
-        ScheduledUi ui = page.ui;
-        String chat = name.isEmpty() ? ScheduledUi.str(page, "hidden_chats_unnamed") : name;
+        ScheduledUi ui = page.ui();
+        Context ctx = page.context();
+        String chat = name.isEmpty() ? ScheduledUi.str(ctx, "hidden_chats_unnamed") : name;
         List<ChatLookup.ChatTarget> activeTargets = resolveActiveTargets(chatThread, chat);
 
         String heading = editingId != null
-            ? ScheduledUi.str(page, "scheduled_messages_edit_title")
-            : ScheduledUi.str(page, "scheduled_messages_row");
+            ? ScheduledUi.str(ctx, "scheduled_messages_edit_title")
+            : ScheduledUi.str(ctx, "scheduled_messages_row");
         String subtitle = activeTargets.size() > 1
-            ? ScheduledUi.str(page, "scheduled_messages_multi_to", activeTargets.size())
-            : ScheduledUi.str(page, "scheduled_messages_to", activeTargets.get(0).displayName());
+            ? ScheduledUi.str(ctx, "scheduled_messages_multi_to", activeTargets.size())
+            : ScheduledUi.str(ctx, "scheduled_messages_to", activeTargets.get(0).displayName());
 
-        ScheduledUi.DarkDialog sheet = new ScheduledUi.DarkDialog(page, ui, heading, subtitle);
+        ScheduledUi.DarkDialog sheet = new ScheduledUi.DarkDialog(ctx, ui, heading, subtitle);
         open = sheet;
 
         // Visible selected-recipients block while composing/editing
         LinearLayout recHeaderRow = ui.row();
         recHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
         recipientsHeader = ui.text(
-            ScheduledUi.str(page, "scheduled_messages_selected_recipients", activeTargets.size()),
+            ScheduledUi.str(ctx, "scheduled_messages_selected_recipients", activeTargets.size()),
             12,
             ui.muted,
             true
         );
         recHeaderRow.addView(recipientsHeader, new LinearLayout.LayoutParams(0, -2, 1f));
         if (multiMode && editingId == null) {
-            Button changeBtn = ui.button(ScheduledUi.str(page, "scheduled_messages_change_recipients"));
+            Button changeBtn = ui.button(ScheduledUi.str(ctx, "scheduled_messages_change_recipients"));
             changeBtn.setTag("scheduled_messages_change_recipients");
             changeBtn.setTextSize(11);
             changeBtn.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
@@ -510,7 +518,7 @@ final class ScheduledMessagesRow {
         }
         ui.add(sheet.body, recHeaderRow, 0);
 
-        ScrollView recScroll = new ScrollView(page);
+        ScrollView recScroll = new ScrollView(ctx);
         recScroll.setFillViewport(true);
         recipientsBox = ui.column();
         recScroll.addView(recipientsBox, new LinearLayout.LayoutParams(-1, -2));
@@ -519,7 +527,7 @@ final class ScheduledMessagesRow {
         recScrollParams.topMargin = ui.dp(6);
         sheet.body.addView(recScroll, recScrollParams);
 
-        field = ui.field(ScheduledUi.str(page, "scheduled_messages_hint"), ScheduledMessages.MAX_LENGTH, false);
+        field = ui.field(ScheduledUi.str(ctx, "scheduled_messages_hint"), ScheduledMessages.MAX_LENGTH, false);
         field.setTag("scheduled_messages_field");
         field.setMinLines(4);
         field.setGravity(Gravity.TOP | Gravity.START);
@@ -561,11 +569,11 @@ final class ScheduledMessagesRow {
 
         ui.add(sheet.body, dateTimeRow, 10);
 
-        timeWarning = ui.notice(ScheduledUi.str(page, "scheduled_messages_too_soon_hint"), true);
+        timeWarning = ui.notice(ScheduledUi.str(ctx, "scheduled_messages_too_soon_hint"), true);
         timeWarning.setTextSize(11);
         ui.add(sheet.body, timeWarning, 8);
 
-        Button cancel = ui.button(ScheduledUi.str(page, "scheduled_messages_close"));
+        Button cancel = ui.button(ScheduledUi.str(ctx, "scheduled_messages_close"));
         cancel.setTag("scheduled_messages_close");
         cancel.setOnClickListener(view -> sheet.dialog.dismiss());
         sheet.action(cancel);
@@ -599,17 +607,18 @@ final class ScheduledMessagesRow {
 
     private void renderSelectedRecipients(ScheduledUi ui) {
         if (recipientsBox == null) return;
+        Context ctx = page.context();
         recipientsBox.removeAllViews();
         List<ChatLookup.ChatTarget> active = resolveActiveTargets(thread, name);
         if (recipientsHeader != null) {
-            recipientsHeader.setText(ScheduledUi.str(page, "scheduled_messages_selected_recipients", active.size()));
+            recipientsHeader.setText(ScheduledUi.str(ctx, "scheduled_messages_selected_recipients", active.size()));
         }
         if (scheduleBtn != null) {
             String saveLabel = editingId != null
-                ? ScheduledUi.str(page, "scheduled_messages_save_edit")
+                ? ScheduledUi.str(ctx, "scheduled_messages_save_edit")
                 : active.size() > 1
-                    ? ScheduledUi.str(page, "scheduled_messages_schedule_multi", active.size())
-                    : ScheduledUi.str(page, "scheduled_messages_schedule");
+                    ? ScheduledUi.str(ctx, "scheduled_messages_schedule_multi", active.size())
+                    : ScheduledUi.str(ctx, "scheduled_messages_schedule");
             scheduleBtn.setText(saveLabel);
         }
         for (int i = 0; i < active.size(); i++) {
@@ -618,7 +627,7 @@ final class ScheduledMessagesRow {
             LinearLayout chip = ui.recipientChipBox();
             ImageView avatar = ui.avatarView(28);
             avatar.setImageDrawable(ui.defaultAvatarDrawable(label, 28));
-            ChatLookup.loadAvatarAsync(page, target.thread, label, avatar, 28);
+            ChatLookup.loadAvatarAsync(ctx, target.thread, label, avatar, 28);
             LinearLayout.LayoutParams avParams = new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28));
             avParams.setMarginEnd(ui.dp(8));
             chip.addView(avatar, avParams);
@@ -668,9 +677,10 @@ final class ScheduledMessagesRow {
 
     private void showPick() {
         if (day == null || time == null) return;
-        day.setText(DateUtils.formatDateTime(page, at,
+        Context ctx = page.context();
+        day.setText(DateUtils.formatDateTime(ctx, at,
             DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH | DateUtils.FORMAT_SHOW_WEEKDAY | DateUtils.FORMAT_ABBREV_WEEKDAY));
-        time.setText(DateUtils.formatDateTime(page, at, DateUtils.FORMAT_SHOW_TIME));
+        time.setText(DateUtils.formatDateTime(ctx, at, DateUtils.FORMAT_SHOW_TIME));
         if (timeWarning != null) {
             boolean tooSoon = at < ScheduledMessages.clock.getAsLong() + ScheduledMessages.SOONEST_MS;
             timeWarning.setVisibility(tooSoon ? View.VISIBLE : View.GONE);
@@ -695,7 +705,7 @@ final class ScheduledMessagesRow {
         Calendar initial = Calendar.getInstance();
         initial.setTimeInMillis(initialMs);
 
-        Context darkCtx = ScheduledUi.darkDialogContext(page);
+        Context darkCtx = ScheduledUi.darkDialogContext(page.context());
         DatePickerDialog picker = new DatePickerDialog(darkCtx, (view, year, month, date) -> {
             Calendar pick = Calendar.getInstance();
             pick.setTimeInMillis(at);
@@ -715,7 +725,8 @@ final class ScheduledMessagesRow {
     private void pickTime() {
         Calendar now = Calendar.getInstance();
         now.setTimeInMillis(at);
-        Context clockTheme = ScheduledUi.darkDialogContext(page);
+        Context ctx = page.context();
+        Context clockTheme = ScheduledUi.darkDialogContext(ctx);
         TimePickerDialog picker = new TimePickerDialog(clockTheme, (view, hour, minute) -> {
             Calendar pick = Calendar.getInstance();
             pick.setTimeInMillis(at);
@@ -725,7 +736,7 @@ final class ScheduledMessagesRow {
             pick.set(Calendar.MILLISECOND, 0);
             at = pick.getTimeInMillis();
             showPick();
-        }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), DateFormat.is24HourFormat(page));
+        }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), DateFormat.is24HourFormat(ctx));
         enforceClockMode(picker);
         picker.show();
     }
@@ -749,6 +760,7 @@ final class ScheduledMessagesRow {
 
     private void schedule() {
         if (open == null || field == null || saving) return;
+        Context ctx = page.context();
         String words = field.getText().toString();
         long targetAt = at;
         saving = true;
@@ -758,15 +770,15 @@ final class ScheduledMessagesRow {
             final String id = editingId;
             final String chatThread = thread;
             final String chatName = name;
-            ScheduledMessages.updateAsync(page, id, chatThread, chatName, words, targetAt, problem -> {
+            ScheduledMessages.updateAsync(ctx, id, chatThread, chatName, words, targetAt, problem -> {
                 saving = false;
                 if (problem != null) {
                     if (scheduleBtn != null) scheduleBtn.setEnabled(true);
-                    page.feedback(ScheduledUi.str(page, problem), Toast.LENGTH_SHORT);
+                    page.feedback(ScheduledUi.str(ctx, problem), Toast.LENGTH_SHORT);
                     return;
                 }
                 fill(null);
-                page.feedback(ScheduledUi.str(page, "scheduled_messages_updated", when(targetAt)), Toast.LENGTH_SHORT);
+                page.feedback(ScheduledUi.str(ctx, "scheduled_messages_updated", when(targetAt)), Toast.LENGTH_SHORT);
                 if (open != null) open.dialog.dismiss();
             });
             return;
@@ -774,18 +786,18 @@ final class ScheduledMessagesRow {
 
         if (batchTargets != null && batchTargets.size() > 1) {
             final List<ChatLookup.ChatTarget> recipients = new ArrayList<>(batchTargets);
-            ScheduledMessages.addBatchAsync(page, recipients, words, targetAt, result -> {
+            ScheduledMessages.addBatchAsync(ctx, recipients, words, targetAt, result -> {
                 saving = false;
                 if (result.errorKey != null) {
                     if (scheduleBtn != null) scheduleBtn.setEnabled(true);
-                    page.feedback(ScheduledUi.str(page, result.errorKey), Toast.LENGTH_SHORT);
+                    page.feedback(ScheduledUi.str(ctx, result.errorKey), Toast.LENGTH_SHORT);
                     return;
                 }
                 fill(null);
                 if (result.skippedCount > 0) {
-                    page.feedback(ScheduledUi.str(page, "scheduled_messages_batch_partial", result.addedCount, result.skippedCount), Toast.LENGTH_LONG);
+                    page.feedback(ScheduledUi.str(ctx, "scheduled_messages_batch_partial", result.addedCount, result.skippedCount), Toast.LENGTH_LONG);
                 } else {
-                    page.feedback(ScheduledUi.str(page, "scheduled_messages_batch_saved", result.addedCount, when(targetAt)), Toast.LENGTH_SHORT);
+                    page.feedback(ScheduledUi.str(ctx, "scheduled_messages_batch_saved", result.addedCount, when(targetAt)), Toast.LENGTH_SHORT);
                 }
                 if (open != null) open.dialog.dismiss();
             });
@@ -794,15 +806,15 @@ final class ScheduledMessagesRow {
 
         String singleThread = (batchTargets != null && !batchTargets.isEmpty()) ? batchTargets.get(0).thread : thread;
         String singleName = (batchTargets != null && !batchTargets.isEmpty()) ? batchTargets.get(0).displayName() : name;
-        ScheduledMessages.addAsync(page, singleThread, singleName, words, targetAt, problem -> {
+        ScheduledMessages.addAsync(ctx, singleThread, singleName, words, targetAt, problem -> {
             saving = false;
             if (problem != null) {
                 if (scheduleBtn != null) scheduleBtn.setEnabled(true);
-                page.feedback(ScheduledUi.str(page, problem), Toast.LENGTH_SHORT);
+                page.feedback(ScheduledUi.str(ctx, problem), Toast.LENGTH_SHORT);
                 return;
             }
             fill(null);
-            page.feedback(ScheduledUi.str(page, "scheduled_messages_saved", when(targetAt)), Toast.LENGTH_SHORT);
+            page.feedback(ScheduledUi.str(ctx, "scheduled_messages_saved", when(targetAt)), Toast.LENGTH_SHORT);
             if (open != null) open.dialog.dismiss();
         });
     }

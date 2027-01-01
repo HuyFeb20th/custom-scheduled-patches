@@ -1,12 +1,15 @@
 package app.custom.scheduled;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -19,25 +22,50 @@ import android.widget.Toast;
  * Runs in its own taskAffinity ("app.custom.scheduled") so it never disrupts Messenger's back stack
  * or collides with HushMessenger's SettingsActivity.
  */
-public final class ScheduledActivity extends Activity {
+public final class ScheduledActivity extends Activity implements ScheduledUi.Host {
+    static volatile long lastActiveUptimeMs;
+
     ScheduledUi ui;
     private ScheduledMessagesRow row;
     private boolean launchedOnlyForSheet;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        lastActiveUptimeMs = SystemClock.uptimeMillis();
         ScheduledMessages.ensureInitialized(this);
         ui = new ScheduledUi(this);
 
         applyDarkSystemBars();
 
-        LinearLayout root = new LinearLayout(this);
+        Intent launch = getIntent();
+        boolean multiMode = launch != null && launch.getBooleanExtra(ScheduledMessages.MULTI_EXTRA, false);
+        String openThread = launch == null ? null : launch.getStringExtra(ScheduledMessages.OPEN_EXTRA);
+        String openName = launch == null ? null : launch.getStringExtra(ScheduledMessages.NAME_EXTRA);
+        launchedOnlyForSheet = !multiMode && openThread != null && !openThread.isEmpty();
+
+        ScheduledMessagesRow[] rowHolder = new ScheduledMessagesRow[1];
+        View root = buildScreenRoot(this, launch, state, this::finish, rowHolder);
+        row = rowHolder[0];
+        setContentView(root);
+    }
+
+    static View buildScreenRoot(
+        ScheduledUi.Host host,
+        Intent launch,
+        Bundle state,
+        Runnable onClose,
+        ScheduledMessagesRow[] rowOut
+    ) {
+        Context ctx = host.context();
+        ScheduledUi ui = host.ui();
+
+        LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(ui.bg);
         root.setFitsSystemWindows(true);
 
         // Top app bar
-        LinearLayout topBar = new LinearLayout(this);
+        LinearLayout topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(ui.surface);
@@ -45,18 +73,20 @@ public final class ScheduledActivity extends Activity {
         int padV = ui.dp(14);
         topBar.setPadding(padH, padV, padH, padV);
 
-        ImageButton back = new ImageButton(this);
+        ImageButton back = new ImageButton(ctx);
         back.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
         back.setBackgroundColor(Color.TRANSPARENT);
         back.setColorFilter(ui.text);
-        back.setContentDescription(ScheduledUi.str(this, "scheduled_messages_close"));
-        back.setOnClickListener(v -> finish());
+        back.setContentDescription(ScheduledUi.str(ctx, "scheduled_messages_close"));
+        back.setOnClickListener(v -> {
+            if (onClose != null) onClose.run();
+        });
         LinearLayout.LayoutParams backParams = new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36));
         backParams.setMarginEnd(ui.dp(10));
         topBar.addView(back, backParams);
 
-        TextView title = new TextView(this);
-        title.setText(ScheduledUi.str(this, "scheduled_messages_page_title"));
+        TextView title = new TextView(ctx);
+        title.setText(ScheduledUi.str(ctx, "scheduled_messages_page_title"));
         title.setTextColor(ui.text);
         title.setTextSize(18);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -65,11 +95,11 @@ public final class ScheduledActivity extends Activity {
         root.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
         // 1px hairline divider
-        LinearLayout divider = new LinearLayout(this);
+        LinearLayout divider = new LinearLayout(ctx);
         divider.setBackgroundColor(ui.border);
         root.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
 
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new ScrollView(ctx);
         scroll.setBackgroundColor(ui.bg);
         scroll.setFillViewport(true);
 
@@ -78,25 +108,27 @@ public final class ScheduledActivity extends Activity {
         content.setPadding(outer, outer, outer, ui.dp(28));
         scroll.addView(content, new LinearLayout.LayoutParams(-1, -2));
 
-        row = new ScheduledMessagesRow(this);
-        Intent launch = getIntent();
+        ScheduledMessagesRow builtRow = new ScheduledMessagesRow(host);
         boolean multiMode = launch != null && launch.getBooleanExtra(ScheduledMessages.MULTI_EXTRA, false);
         String openThread = launch == null ? null : launch.getStringExtra(ScheduledMessages.OPEN_EXTRA);
         String openName = launch == null ? null : launch.getStringExtra(ScheduledMessages.NAME_EXTRA);
-        launchedOnlyForSheet = !multiMode && openThread != null && !openThread.isEmpty();
+        boolean onlySheet = !multiMode && openThread != null && !openThread.isEmpty();
 
-        row.setMultiMode(multiMode || !launchedOnlyForSheet);
-        row.addTo(content);
+        builtRow.setMultiMode(multiMode || !onlySheet);
+        builtRow.addTo(content);
 
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
-        setContentView(root);
 
         if (state != null) {
-            row.restoreState(state);
-        } else if (launchedOnlyForSheet) {
-            String preferred = ChatLookup.resolvePreferredName(this, openThread, openName);
-            row.show(openThread, preferred, "", 0L);
+            builtRow.restoreState(state);
+        } else if (onlySheet) {
+            String preferred = ChatLookup.resolvePreferredName(ctx, openThread, openName);
+            builtRow.show(openThread, preferred, "", 0L);
         }
+        if (rowOut != null && rowOut.length > 0) {
+            rowOut[0] = builtRow;
+        }
+        return root;
     }
 
     private void applyDarkSystemBars() {
@@ -111,6 +143,7 @@ public final class ScheduledActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        lastActiveUptimeMs = SystemClock.uptimeMillis();
         if (row != null) row.fill(null);
     }
 
@@ -124,13 +157,29 @@ public final class ScheduledActivity extends Activity {
         super.onDestroy();
     }
 
-    void finishIfOnlyForASheet() {
+    @Override public Context context() {
+        return this;
+    }
+
+    @Override public ScheduledUi ui() {
+        return ui;
+    }
+
+    @Override public void startIntent(Intent intent) {
+        startActivity(intent);
+    }
+
+    @Override public String appPackageName() {
+        return getPackageName();
+    }
+
+    @Override public void finishIfOnlyForASheet() {
         if (launchedOnlyForSheet && !isFinishing() && !isChangingConfigurations()) {
             finish();
         }
     }
 
-    void feedback(String message, int duration) {
+    @Override public void feedback(String message, int duration) {
         if (message == null || message.isEmpty()) return;
         Toast.makeText(this, message, duration).show();
     }
