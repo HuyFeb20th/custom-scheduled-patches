@@ -85,16 +85,90 @@ internal object ChatContextMenuTapFingerprint : Fingerprint(
 )
 
 /**
- * Matches Messenger's Menu tab row list builder (same DrawerFolderKey shape used by Hush's MenuRows).
+ * Matches Messenger's Menu tab row list builder taking a mutable List/ArrayList (void return).
+ * Note: SettingsFolderKey is referenced as a class/field/method descriptor (NOT Opcode.CONST_STRING).
  */
-internal object MenuTabRowsFingerprint : Fingerprint(
+internal object MenuTabRowsVoidFingerprint : Fingerprint(
     returnType = "V",
-    parameters = listOf("Ljava/util/List;"),
     custom = { method, classDef ->
-        classDef.type.startsWith("Lcom/facebook/messaging/") &&
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            method.parameterTypes.any { it == "Ljava/util/List;" || it == "Ljava/util/ArrayList;" } &&
             method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
+            } == true
+    }
+)
+
+/**
+ * Matches Messenger's Menu tab row list builder returning a List or Guava ImmutableList.
+ */
+internal object MenuTabRowsReturnListFingerprint : Fingerprint(
+    custom = { method, classDef ->
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            (method.returnType == "Ljava/util/List;" ||
+                method.returnType == "Ljava/util/ArrayList;" ||
+                method.returnType == "Lcom/google/common/collect/ImmutableList;") &&
+            method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
+            } == true
+    }
+)
+
+/**
+ * Matches Messenger's Menu tab row builder populating an ImmutableList.Builder.
+ */
+internal object MenuTabRowsBuilderFingerprint : Fingerprint(
+    returnType = "V",
+    custom = { method, classDef ->
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            method.parameterTypes.any { it == "Lcom/google/common/collect/ImmutableList\$Builder;" } &&
+            method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
+            } == true
+    }
+)
+
+/**
+ * Fallback Menu tab matcher if SettingsFolderKey was renamed: matches DrawerFolderKey + Settings label.
+ */
+internal object MenuTabSettingsStringFallbackFingerprint : Fingerprint(
+    custom = { method, classDef ->
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            (method.returnType == "Ljava/util/List;" ||
+                method.returnType == "Lcom/google/common/collect/ImmutableList;" ||
+                method.parameterTypes.any { it == "Ljava/util/List;" || it == "Ljava/util/ArrayList;" }) &&
+            method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("DrawerFolderKey") == true
+            } == true &&
+            method.implementation?.instructions?.any { insn ->
+                val ref = (insn as? ReferenceInstruction)?.reference?.toString() ?: return@any false
                 insn.opcode == Opcode.CONST_STRING &&
-                    (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
+                    (ref.equals(""Settings"", ignoreCase = true) || ref.equals(""settings"", ignoreCase = true))
+            } == true
+    }
+)
+
+/**
+ * Matches Messenger's Menu tab / Drawer row click handler switching on SettingsFolderKey.
+ */
+internal object MenuRowClickFingerprint : Fingerprint(
+    returnType = "V",
+    custom = { method, classDef ->
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            method.parameterTypes.size in 1..3 &&
+            method.parameterTypes.none {
+                it == "Ljava/util/List;" ||
+                    it == "Ljava/util/ArrayList;" ||
+                    it == "Lcom/google/common/collect/ImmutableList;" ||
+                    it == "Lcom/google/common/collect/ImmutableList\$Builder;"
+            } &&
+            method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
+            } == true &&
+            method.implementation?.instructions?.any { insn ->
+                insn.opcode == Opcode.INSTANCE_OF ||
+                    insn.opcode == Opcode.CHECK_CAST ||
+                    (insn as? ReferenceInstruction)?.reference?.toString()?.contains("equals") == true
             } == true
     }
 )
@@ -103,10 +177,10 @@ internal object MenuTabRowsFingerprint : Fingerprint(
  * Matches Messenger's side navigation drawer section list builder (accounts with drawer instead of Menu tab).
  */
 internal object SideDrawerSectionsFingerprint : Fingerprint(
-    returnType = "Ljava/util/List;",
-    parameters = listOf("Ljava/util/List;"),
     custom = { method, classDef ->
-        classDef.type.startsWith("Lcom/facebook/messaging/") &&
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            (method.returnType == "Ljava/util/List;" || method.returnType == "Lcom/google/common/collect/ImmutableList;") &&
+            method.parameterTypes.any { it == "Ljava/util/List;" || it == "Lcom/google/common/collect/ImmutableList;" } &&
             method.implementation?.instructions?.any { insn ->
                 val ref = (insn as? ReferenceInstruction)?.reference?.toString() ?: return@any false
                 ref.contains("DrawerFolderKey")
@@ -123,7 +197,9 @@ internal object MessengerApplicationCreateFingerprint : Fingerprint(
     parameters = listOf(),
     custom = { method, classDef ->
         method.name == "onCreate" &&
-            (classDef.superclass == "Landroid/app/Application;" || classDef.type.endsWith("Application;"))
+            (classDef.superclass == "Landroid/app/Application;" ||
+                classDef.type.endsWith("Application;") ||
+                classDef.type.contains("MessengerApplication"))
     }
 )
 
@@ -240,6 +316,15 @@ private fun removeComponentByName(parent: Element, tagName: String, fqcn: String
     toRemove.forEach { parent.removeChild(it) }
 }
 
+private fun paramRegCount(method: com.android.tools.smali.dexlib2.iface.Method): Int {
+    val isStatic = (method.accessFlags and 0x8) != 0
+    var count = if (isStatic) 0 else 1
+    for (t in method.parameterTypes) {
+        count += if (t == "J" || t == "D") 2 else 1
+    }
+    return count
+}
+
 @Suppress("unused")
 val customScheduledMessagesPatch = bytecodePatch(
     name = "Custom Scheduled Messages",
@@ -304,13 +389,21 @@ val customScheduledMessagesPatch = bytecodePatch(
             )
         }
 
-        // 2. Inject independent Menu tab entry right next to HushMessenger's Settings/Controls row
-        // Runs before RETURN_VOID so Messenger's SettingsFolderKey row has already been added to rows.
-        MenuTabRowsFingerprint.methodOrNull?.let { method ->
+        // 2. Inject independent Menu tab entry right next to Messenger's Settings / HushMessenger row.
+        val patchedMenuMethods = mutableSetOf<String>()
+
+        MenuTabRowsVoidFingerprint.methodOrNull?.let { method ->
+            val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
+            patchedMenuMethods.add(key)
             val isStatic = (method.accessFlags and 0x8) != 0
-            val listIndex = method.parameterTypes.indexOfFirst { it == "Ljava/util/List;" }
+            val listIndex = method.parameterTypes.indexOfFirst { it == "Ljava/util/List;" || it == "Ljava/util/ArrayList;" }
             if (listIndex >= 0) {
-                val listReg = "p${listIndex + if (isStatic) 0 else 1}"
+                var regOffset = if (isStatic) 0 else 1
+                for (i in 0 until listIndex) {
+                    val t = method.parameterTypes[i]
+                    regOffset += if (t == "J" || t == "D") 2 else 1
+                }
+                val listReg = "p$regOffset"
                 val insns = method.implementation?.instructions.orEmpty()
                 for (idx in insns.indices.reversed()) {
                     if (insns[idx].opcode == Opcode.RETURN_VOID) {
@@ -323,20 +416,156 @@ val customScheduledMessagesPatch = bytecodePatch(
             }
         }
 
+        MenuTabRowsReturnListFingerprint.methodOrNull?.let { method ->
+            val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
+            if (patchedMenuMethods.add(key)) {
+                val isImmutable = method.returnType == "Lcom/google/common/collect/ImmutableList;"
+                val insns = method.implementation?.instructions.orEmpty()
+                for (idx in insns.indices.reversed()) {
+                    val retInsn = insns[idx]
+                    if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
+                        val reg = retInsn.registerA
+                        val hookBody = if (isImmutable) {
+                            """
+                                invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabImmutableList(Ljava/util/List;)Ljava/util/List;
+                                move-result-object v$reg
+                                check-cast v$reg, Lcom/google/common/collect/ImmutableList;
+                            """.trimIndent()
+                        } else {
+                            """
+                                invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabList(Ljava/util/List;)Ljava/util/List;
+                                move-result-object v$reg
+                            """.trimIndent()
+                        }
+                        method.addInstructions(idx, hookBody)
+                    }
+                }
+            }
+        }
+
+        MenuTabRowsBuilderFingerprint.methodOrNull?.let { method ->
+            val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
+            if (patchedMenuMethods.add(key)) {
+                val isStatic = (method.accessFlags and 0x8) != 0
+                val builderIndex = method.parameterTypes.indexOfFirst { it == "Lcom/google/common/collect/ImmutableList\$Builder;" }
+                if (builderIndex >= 0) {
+                    var regOffset = if (isStatic) 0 else 1
+                    for (i in 0 until builderIndex) {
+                        val t = method.parameterTypes[i]
+                        regOffset += if (t == "J" || t == "D") 2 else 1
+                    }
+                    val builderReg = "p$regOffset"
+                    val insns = method.implementation?.instructions.orEmpty()
+                    for (idx in insns.indices.reversed()) {
+                        if (insns[idx].opcode == Opcode.RETURN_VOID) {
+                            method.addInstruction(
+                                idx,
+                                "invoke-static {$builderReg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabBuilder(Ljava/lang/Object;)V"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (patchedMenuMethods.isEmpty()) {
+            MenuTabSettingsStringFallbackFingerprint.methodOrNull?.let { method ->
+                val insns = method.implementation?.instructions.orEmpty()
+                if (method.returnType == "V") {
+                    val isStatic = (method.accessFlags and 0x8) != 0
+                    val listIndex = method.parameterTypes.indexOfFirst { it == "Ljava/util/List;" || it == "Ljava/util/ArrayList;" }
+                    if (listIndex >= 0) {
+                        var regOffset = if (isStatic) 0 else 1
+                        for (i in 0 until listIndex) {
+                            val t = method.parameterTypes[i]
+                            regOffset += if (t == "J" || t == "D") 2 else 1
+                        }
+                        val listReg = "p$regOffset"
+                        for (idx in insns.indices.reversed()) {
+                            if (insns[idx].opcode == Opcode.RETURN_VOID) {
+                                method.addInstruction(
+                                    idx,
+                                    "invoke-static {$listReg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabRow(Ljava/util/List;)V"
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val isImmutable = method.returnType == "Lcom/google/common/collect/ImmutableList;"
+                    for (idx in insns.indices.reversed()) {
+                        val retInsn = insns[idx]
+                        if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
+                            val reg = retInsn.registerA
+                            val hookBody = if (isImmutable) {
+                                """
+                                    invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabImmutableList(Ljava/util/List;)Ljava/util/List;
+                                    move-result-object v$reg
+                                    check-cast v$reg, Lcom/google/common/collect/ImmutableList;
+                                """.trimIndent()
+                            } else {
+                                """
+                                    invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabList(Ljava/util/List;)Ljava/util/List;
+                                    move-result-object v$reg
+                                """.trimIndent()
+                            }
+                            method.addInstructions(idx, hookBody)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2b. Intercept row tap if Messenger dispatches Menu tab clicks via SettingsFolderKey handler
+        MenuRowClickFingerprint.methodOrNull?.let { method ->
+            val regs = method.implementation?.registerCount ?: 0
+            val pCount = paramRegCount(method)
+            if (regs >= pCount + 1) {
+                val isStatic = (method.accessFlags and 0x8) != 0
+                val firstArgReg = if (isStatic) "p0" else "p1"
+                val secondArgReg = if (isStatic && method.parameterTypes.size >= 2) {
+                    "p1"
+                } else if (!isStatic && method.parameterTypes.size >= 2) {
+                    "p2"
+                } else {
+                    firstArgReg
+                }
+                method.addInstructions(
+                    0,
+                    """
+                        invoke-static {$firstArgReg, $secondArgReg}, $EXT_PKG/ScheduledMenuHook;->handleMenuClickArgs(Ljava/lang/Object;Ljava/lang/Object;)Z
+                        move-result v0
+                        if-eqz v0, :custom_sched_menu_click_continue
+                        return-void
+                        :custom_sched_menu_click_continue
+                    """.trimIndent()
+                )
+            }
+        }
+
         // 3. Inject into side navigation drawer sections for accounts using drawer layout
         SideDrawerSectionsFingerprint.methodOrNull?.let { method ->
-            val insns = method.implementation?.instructions.orEmpty()
-            for (idx in insns.indices.reversed()) {
-                val retInsn = insns[idx]
-                if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
-                    val reg = retInsn.registerA
-                    method.addInstructions(
-                        idx,
-                        """
-                            invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectDrawerSections(Ljava/util/List;)Ljava/util/List;
-                            move-result-object v$reg
-                        """.trimIndent()
-                    )
+            val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
+            if (patchedMenuMethods.add(key)) {
+                val isImmutable = method.returnType == "Lcom/google/common/collect/ImmutableList;"
+                val insns = method.implementation?.instructions.orEmpty()
+                for (idx in insns.indices.reversed()) {
+                    val retInsn = insns[idx]
+                    if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
+                        val reg = retInsn.registerA
+                        val hookBody = if (isImmutable) {
+                            """
+                                invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectDrawerSectionsImmutable(Ljava/util/List;)Ljava/util/List;
+                                move-result-object v$reg
+                                check-cast v$reg, Lcom/google/common/collect/ImmutableList;
+                            """.trimIndent()
+                        } else {
+                            """
+                                invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook;->injectDrawerSections(Ljava/util/List;)Ljava/util/List;
+                                move-result-object v$reg
+                            """.trimIndent()
+                        }
+                        method.addInstructions(idx, hookBody)
+                    }
                 }
             }
         }
@@ -346,7 +575,12 @@ val customScheduledMessagesPatch = bytecodePatch(
             val isStatic = (method.accessFlags and 0x8) != 0
             val listIndex = method.parameterTypes.indexOfFirst { it == "Ljava/util/ArrayList;" }
             if (!isStatic && listIndex >= 0) {
-                val paramReg = "p${listIndex + 1}"
+                var regOffset = 1
+                for (i in 0 until listIndex) {
+                    val t = method.parameterTypes[i]
+                    regOffset += if (t == "J" || t == "D") 2 else 1
+                }
+                val paramReg = "p$regOffset"
                 val insns = method.implementation?.instructions.orEmpty()
                 for (idx in insns.indices.reversed()) {
                     if (insns[idx].opcode == Opcode.RETURN_VOID) {

@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -13,7 +15,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Independent Menu tab, side navigation drawer, chat long-press row, and Root Mount host hook.
@@ -28,6 +34,7 @@ public final class ScheduledMenuHook {
     public static final String HOST_SCREEN_VALUE = "custom_scheduled";
     public static final String SCREEN_HOST = "com.facebook.messaging.about.preference.NeueAboutPreferenceActivity";
 
+    private static final Map<Object, Boolean> OUR_ROWS = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile Application application;
     private static volatile boolean initialized;
 
@@ -86,9 +93,10 @@ public final class ScheduledMenuHook {
 
     public static void openFromMenu(Context context) {
         try {
-            if (context == null) return;
-            ScheduledMessages.ensureInitialized(context);
-            context.startActivity(createLaunchIntent(context, true));
+            Context ctx = context != null ? context : resolveContext();
+            if (ctx == null) return;
+            ScheduledMessages.ensureInitialized(ctx);
+            ctx.startActivity(createLaunchIntent(ctx, true));
         } catch (Throwable error) {
             Log.e(ScheduledMessages.LOG_TAG, "Can't open Scheduled messages from Menu", error);
         }
@@ -108,45 +116,120 @@ public final class ScheduledMenuHook {
     }
 
     /**
-     * Inserts our own Menu tab row right next to Messenger's Settings row (and HushMessenger's rows).
-     * Never removes or modifies Hush's rows. Guards against duplicate insertion on list re-binds.
+     * Inserts our own Menu tab row into a mutable List right next to Messenger's Settings row
+     * (and HushMessenger's rows). Never removes or modifies Hush's rows.
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static void injectMenuTabRow(List rows) {
         try {
             if (rows == null || rows.isEmpty()) return;
+            List updated = buildListWithMenuRow(rows);
+            if (updated == null || updated == rows) return;
+            try {
+                rows.clear();
+                rows.addAll(updated);
+            } catch (UnsupportedOperationException immutable) {
+                Log.w(ScheduledMessages.LOG_TAG, "Menu tab list is immutable in void hook");
+            }
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject Menu tab row", error);
+        }
+    }
+
+    /** Variant for Menu tab builders returning a List (handles both mutable and ImmutableList). */
+    @SuppressWarnings("rawtypes")
+    public static List injectMenuTabList(List rows) {
+        try {
+            if (rows == null || rows.isEmpty()) return rows;
+            List updated = buildListWithMenuRow(rows);
+            if (updated == null) return rows;
+            if (rows.getClass().getName().contains("ImmutableList")) {
+                return toImmutableList(updated);
+            }
+            return updated;
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject Menu tab list", error);
+            return rows;
+        }
+    }
+
+    /** Variant for Menu tab builders returning Guava ImmutableList directly. */
+    @SuppressWarnings("rawtypes")
+    public static List injectMenuTabImmutableList(List rows) {
+        List updated = injectMenuTabList(rows);
+        if (updated == null) return null;
+        if (!updated.getClass().getName().contains("ImmutableList")) {
+            return toImmutableList(updated);
+        }
+        return updated;
+    }
+
+    /** Variant for Menu tab builders appending into com.google.common.collect.ImmutableList.Builder. */
+    public static void injectMenuTabBuilder(Object builder) {
+        try {
+            if (builder == null) return;
             Context context = resolveContext();
             if (context == null) return;
             ScheduledMessages.ensureInitialized(context);
 
-            // Skip if our row is already present in this list instance.
-            for (Object existing : rows) {
+            Object[] elements = extractBuilderElements(builder);
+            if (elements == null || elements.length == 0) return;
+
+            ArrayList<Object> current = new ArrayList<>();
+            for (Object el : elements) {
+                if (el != null) current.add(el);
+            }
+            for (Object existing : current) {
                 if (isOurMenuRow(existing)) return;
             }
-
-            // Locate Messenger's SettingsFolderKey row (the exact anchor HushMessenger places next to).
-            int insertIndex = rows.size();
-            Object templateRow = null;
-            for (int i = 0; i < rows.size(); i++) {
-                Object row = rows.get(i);
-                if (row == null) continue;
-                Object folderKey = findFolderKey(row);
-                if (folderKey != null && folderKey.getClass().getName().endsWith("SettingsFolderKey")) {
-                    templateRow = row;
-                    insertIndex = i + 1;
-                }
-            }
+            Object templateRow = findAnchorRow(current, context);
             if (templateRow == null) return;
+            Object cloned = cloneMenuRow(context, templateRow, ScheduledUi.menuRowLabel(context));
+            if (cloned == null) return;
 
-            String label = ScheduledUi.menuRowLabel(context);
-            Object clonedRow = cloneMenuRow(context, templateRow, label);
-            if (clonedRow == null) return;
-
-            if (insertIndex > rows.size()) insertIndex = rows.size();
-            rows.add(insertIndex, clonedRow);
+            Method addMethod = builder.getClass().getMethod("add", Object.class);
+            addMethod.invoke(builder, cloned);
+            Log.i(ScheduledMessages.LOG_TAG, "Injected Menu tab row into ImmutableList.Builder");
         } catch (Throwable error) {
-            Log.w(ScheduledMessages.LOG_TAG, "Can't inject Menu tab row", error);
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject Menu tab builder", error);
         }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static List buildListWithMenuRow(List rows) {
+        Context context = resolveContext();
+        if (context == null) return null;
+        ScheduledMessages.ensureInitialized(context);
+
+        for (Object existing : rows) {
+            if (isOurMenuRow(existing)) return null;
+        }
+
+        int insertIndex = -1;
+        Object templateRow = null;
+        for (int i = 0; i < rows.size(); i++) {
+            Object row = rows.get(i);
+            if (row == null) continue;
+            if (isSettingsAnchorRow(row)) {
+                templateRow = row;
+                insertIndex = i + 1;
+            }
+        }
+        if (templateRow == null) {
+            templateRow = findAnchorRow(rows, context);
+            if (templateRow == null) return null;
+            insertIndex = rows.indexOf(templateRow) + 1;
+        }
+
+        String label = ScheduledUi.menuRowLabel(context);
+        Object clonedRow = cloneMenuRow(context, templateRow, label);
+        if (clonedRow == null) return null;
+
+        ArrayList<Object> result = new ArrayList<>(rows);
+        if (insertIndex < 0 || insertIndex > result.size()) insertIndex = result.size();
+        result.add(insertIndex, clonedRow);
+        Log.i(ScheduledMessages.LOG_TAG, "Injected Menu tab row at index " + insertIndex);
+        return result;
     }
 
     /**
@@ -172,17 +255,22 @@ public final class ScheduledMenuHook {
                 boolean hasSettingsAnchor = false;
                 for (Object row : sectionRows) {
                     if (isOurMenuRow(row)) return sections;
-                    Object key = findFolderKey(row);
-                    if (key != null && key.getClass().getName().endsWith("SettingsFolderKey")) {
+                    if (isSettingsAnchorRow(row)) {
                         hasSettingsAnchor = true;
                     }
                 }
+                if (!hasSettingsAnchor) {
+                    hasSettingsAnchor = findAnchorRow(sectionRows, context) != null;
+                }
                 if (!hasSettingsAnchor) continue;
 
-                ArrayList<Object> copy = new ArrayList<>(sectionRows);
-                injectMenuTabRow(copy);
-                if (copy.size() != sectionRows.size()) {
-                    listField.set(section, copy);
+                List updated = buildListWithMenuRow(sectionRows);
+                if (updated != null) {
+                    Object finalValue = listField.getType().getName().contains("ImmutableList")
+                        || value.getClass().getName().contains("ImmutableList")
+                        ? toImmutableList(updated)
+                        : updated;
+                    listField.set(section, finalValue);
                     return sections;
                 }
             }
@@ -190,6 +278,61 @@ public final class ScheduledMenuHook {
             Log.w(ScheduledMessages.LOG_TAG, "Can't inject side drawer row", error);
         }
         return sections;
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static List injectDrawerSectionsImmutable(List sections) {
+        List updated = injectDrawerSections(sections);
+        if (updated == null) return null;
+        if (!updated.getClass().getName().contains("ImmutableList")) {
+            return toImmutableList(updated);
+        }
+        return updated;
+    }
+
+    /** Handles row tap when Messenger routes Menu tab / Drawer clicks centrally via SettingsFolderKey. */
+    public static boolean handleMenuClickArgs(Object arg0, Object arg1) {
+        return handleMenuClickSingle(arg0) || handleMenuClickSingle(arg1);
+    }
+
+    private static boolean handleMenuClickSingle(Object arg) {
+        if (arg == null) return false;
+        try {
+            if (isOurMenuRow(arg)) {
+                openFromMenu(resolveContext());
+                return true;
+            }
+            if (arg instanceof View) {
+                Context ctx = ((View) arg).getContext();
+                if (viewMatchesOurRow((View) arg, ctx)) {
+                    openFromMenu(ctx);
+                    return true;
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Menu row click check failed", error);
+        }
+        return false;
+    }
+
+    private static boolean viewMatchesOurRow(View view, Context ctx) {
+        if (view == null) return false;
+        CharSequence cd = view.getContentDescription();
+        if (cd != null && MENU_ROW_MARKER.contentEquals(cd)) return true;
+        String label = ScheduledUi.menuRowLabel(ctx != null ? ctx : resolveContext());
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && label.equalsIgnoreCase(text.toString().trim())) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (viewMatchesOurRow(vg.getChildAt(i), ctx)) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -247,11 +390,21 @@ public final class ScheduledMenuHook {
 
     private static Context resolveContext() {
         if (ScheduledMessages.appContext != null) return ScheduledMessages.appContext;
-        return application != null ? application.getApplicationContext() : null;
+        if (application != null) return application.getApplicationContext();
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof Application) {
+                application = (Application) app;
+                return application.getApplicationContext();
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static boolean isOurMenuRow(Object row) {
         if (row == null) return false;
+        if (Boolean.TRUE.equals(OUR_ROWS.get(row))) return true;
         try {
             for (Field field : row.getClass().getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers())) continue;
@@ -259,32 +412,83 @@ public final class ScheduledMenuHook {
                 Object val = field.get(row);
                 if (MENU_ROW_MARKER.equals(val)) return true;
                 if (val instanceof Integer && ((Integer) val).intValue() == MENU_TAB_ROW_ID) return true;
+                if (val instanceof Long && ((Long) val).longValue() == (long) MENU_TAB_ROW_ID) return true;
             }
         } catch (Throwable ignored) {}
         return false;
     }
 
-    private static Object findFolderKey(Object row) {
-        if (row == null) return null;
+    private static boolean isSettingsAnchorRow(Object row) {
+        Object folderKey = findFolderKey(row, 0);
+        return folderKey != null && folderKey.getClass().getName().contains("SettingsFolderKey");
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static Object findAnchorRow(List rows, Context context) {
+        Object hushFallback = null;
+        Object textFallback = null;
+        String ourLabel = ScheduledUi.menuRowLabel(context).toLowerCase();
+        for (Object row : rows) {
+            if (row == null) continue;
+            if (isSettingsAnchorRow(row)) return row;
+            for (String s : collectRowStrings(row)) {
+                String lower = s.trim().toLowerCase();
+                if (lower.equals(ourLabel)) continue;
+                if (lower.contains("hush")) hushFallback = row;
+                if (lower.equals("settings") || lower.equals("cài đặt") || lower.equals("settings & privacy")) {
+                    textFallback = row;
+                }
+            }
+        }
+        return hushFallback != null ? hushFallback : textFallback;
+    }
+
+    private static Object findFolderKey(Object row, int depth) {
+        if (row == null || depth > 1) return null;
         try {
             for (Field field : row.getClass().getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers())) continue;
-                if (field.getType().getName().endsWith("DrawerFolderKey")) {
-                    field.setAccessible(true);
-                    return field.get(row);
+                field.setAccessible(true);
+                Object val = field.get(row);
+                if (val == null) continue;
+                String clsName = val.getClass().getName();
+                if (clsName.contains("SettingsFolderKey") || clsName.contains("DrawerFolderKey")) {
+                    return val;
+                }
+                if (depth == 0 && (clsName.startsWith("com.facebook.") || clsName.startsWith("X."))) {
+                    Object nested = findFolderKey(val, 1);
+                    if (nested != null) return nested;
                 }
             }
         } catch (Throwable ignored) {}
         return null;
     }
 
+    private static List<String> collectRowStrings(Object row) {
+        ArrayList<String> out = new ArrayList<>();
+        try {
+            for (Field field : row.getClass().getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) continue;
+                field.setAccessible(true);
+                Object val = field.get(row);
+                if (val instanceof CharSequence) {
+                    out.add(val.toString());
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     private static Field findSingleListField(Object owner) {
         if (owner == null) return null;
         Field found = null;
         for (Field field : owner.getClass().getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers()) || field.getType() != List.class) continue;
-            if (found != null) return null;
-            found = field;
+            if (Modifier.isStatic(field.getModifiers())) continue;
+            Class<?> t = field.getType();
+            if (t == List.class || t.getName().contains("ImmutableList")) {
+                if (found != null) return null;
+                found = field;
+            }
         }
         if (found != null) {
             try {
@@ -296,33 +500,71 @@ public final class ScheduledMenuHook {
         return found;
     }
 
+    @SuppressWarnings("rawtypes")
+    private static List toImmutableList(List source) {
+        try {
+            Class<?> cls = Class.forName("com.google.common.collect.ImmutableList");
+            Method copyOf = cls.getMethod("copyOf", Collection.class);
+            Object res = copyOf.invoke(null, source);
+            if (res instanceof List) return (List) res;
+        } catch (Throwable ignored) {}
+        return source;
+    }
+
+    private static Object[] extractBuilderElements(Object builder) {
+        for (Field f : builder.getClass().getDeclaredFields()) {
+            if (Modifier.isStatic(f.getModifiers())) continue;
+            if (f.getType() == Object[].class) {
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(builder);
+                    if (v instanceof Object[]) return (Object[]) v;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
     /**
-     * Clones Messenger's Menu row shape using its own declared constructor, replacing only:
-     * - the single String title field -> our localized label
+     * Clones Messenger's Menu row shape using its own declared constructor, replacing:
+     * - the display title String field -> our localized label ("Lên lịch tin nhắn" / "Scheduled messages")
+     * - any key/id String field -> MENU_ROW_MARKER
      * - click callback / listener -> opens ScheduledActivity in multi-recipient Menu mode
-     * - distinct numeric id / marker tag -> MENU_TAB_ROW_ID (0x43530002)
+     * - distinct int / long stable IDs -> MENU_TAB_ROW_ID (0x43530002)
      */
     private static Object cloneMenuRow(Context context, Object template, String title) {
         Class<?> cls = template.getClass();
         Field[] fields = cls.getDeclaredFields();
-        for (Constructor<?> ctor : cls.getDeclaredConstructors()) {
+        Constructor<?>[] ctors = cls.getDeclaredConstructors();
+        for (Constructor<?> ctor : ctors) {
             try {
                 ctor.setAccessible(true);
                 Class<?>[] pTypes = ctor.getParameterTypes();
                 Object[] args = new Object[pTypes.length];
-                boolean titleReplaced = false;
+
+                // Pre-scan String parameter samples so we replace the human-readable title, not an internal id.
+                int titleParamIdx = findBestTitleParamIndex(pTypes, template, fields);
                 boolean clickReplaced = false;
-                int idReplaced = 0;
+                int intIdReplaced = 0;
+                int longIdReplaced = 0;
 
                 for (int i = 0; i < pTypes.length; i++) {
                     Class<?> pt = pTypes[i];
                     Object sample = findFieldValueMatching(template, fields, pt, i);
-                    if (pt == String.class && !titleReplaced) {
-                        args[i] = title;
-                        titleReplaced = true;
-                    } else if (pt == int.class && idReplaced == 0 && sample instanceof Integer && ((Integer) sample) > 0) {
+                    if (pt == String.class) {
+                        if (i == titleParamIdx) {
+                            args[i] = title;
+                        } else if (sample instanceof String && looksLikeSlugId((String) sample)) {
+                            args[i] = MENU_ROW_MARKER;
+                        } else {
+                            args[i] = sample;
+                        }
+                    } else if (pt == int.class && intIdReplaced == 0 && sample instanceof Integer && ((Integer) sample) > 0) {
                         args[i] = MENU_TAB_ROW_ID;
-                        idReplaced++;
+                        intIdReplaced++;
+                    } else if (pt == long.class && longIdReplaced == 0 && sample instanceof Long && ((Long) sample) > 0L) {
+                        args[i] = (long) MENU_TAB_ROW_ID;
+                        longIdReplaced++;
                     } else if (isClickCallbackType(pt) && !clickReplaced) {
                         args[i] = createClickProxy(pt, context);
                         clickReplaced = true;
@@ -331,23 +573,54 @@ public final class ScheduledMenuHook {
                     }
                 }
                 Object built = ctor.newInstance(args);
-                // Tag the String content description or auxiliary String field if present without replacing title.
                 for (Field f : fields) {
                     if (Modifier.isStatic(f.getModifiers())) continue;
                     f.setAccessible(true);
-                    if (f.getType() == int.class && idReplaced == 0) {
+                    if (f.getType() == int.class && intIdReplaced == 0) {
                         f.setInt(built, MENU_TAB_ROW_ID);
-                        idReplaced++;
+                        intIdReplaced++;
+                    } else if (f.getType() == long.class && longIdReplaced == 0) {
+                        f.setLong(built, (long) MENU_TAB_ROW_ID);
+                        longIdReplaced++;
+                    } else if (!clickReplaced && isClickCallbackType(f.getType())) {
+                        f.set(built, createClickProxy(f.getType(), context));
+                        clickReplaced = true;
                     } else if (f.getType() == Object.class && f.get(built) == null) {
                         f.set(built, MENU_ROW_MARKER);
                     }
                 }
+                OUR_ROWS.put(built, Boolean.TRUE);
                 return built;
             } catch (Throwable ignored) {
                 // Try next constructor overload.
             }
         }
         return null;
+    }
+
+    private static int findBestTitleParamIndex(Class<?>[] pTypes, Object template, Field[] fields) {
+        int firstString = -1;
+        for (int i = 0; i < pTypes.length; i++) {
+            if (pTypes[i] != String.class) continue;
+            if (firstString == -1) firstString = i;
+            Object sample = findFieldValueMatching(template, fields, String.class, i);
+            if (sample instanceof String) {
+                String s = ((String) sample).trim();
+                String lower = s.toLowerCase();
+                if (lower.contains("cài đặt") || lower.contains("settings") || lower.contains("hush")) {
+                    return i;
+                }
+                if (!s.isEmpty() && !looksLikeSlugId(s)) {
+                    return i;
+                }
+            }
+        }
+        return firstString;
+    }
+
+    private static boolean looksLikeSlugId(String value) {
+        if (value == null || value.isEmpty()) return false;
+        return value.matches("^[a-z0-9_.:-]+$");
     }
 
     private static Object findFieldValueMatching(Object instance, Field[] fields, Class<?> type, int hintIndex) {
