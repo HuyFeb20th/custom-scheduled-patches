@@ -102,11 +102,9 @@ public final class ScheduledMenuHook {
         application = app;
         try {
             if (!app.getPackageName().equals(Application.getProcessName())) return;
-        } catch (Throwable ignored) {}
-        ensureLifecycleHooked(app);
-        if (initialized) return;
-        initialized = true;
-        try {
+            ensureLifecycleHooked(app);
+            if (initialized) return;
+            initialized = true;
             Context appContext = app.getApplicationContext() != null ? app.getApplicationContext() : app;
             ScheduledMessages.ensureInitialized(appContext);
             ScheduledMessages.armLater(appContext);
@@ -326,15 +324,34 @@ public final class ScheduledMenuHook {
         }
     }
 
-    /** Variant for Menu tab builders returning Guava ImmutableList directly. */
+    /** Variant for Menu tab builders returning Guava ImmutableList directly (NEVER falls back to raw ArrayList). */
     @SuppressWarnings("rawtypes")
     public static List injectMenuTabImmutableList(List rows) {
-        List updated = injectMenuTabList(rows);
-        if (updated == null) return null;
-        if (!updated.getClass().getName().contains("ImmutableList")) {
-            return toImmutableList(updated);
+        try {
+            if (rows == null || rows.isEmpty()) return rows;
+            List updated = buildListWithMenuRow(rows);
+            if (updated == null || updated == rows) return rows;
+            List immutable = toImmutableList(updated);
+            return immutable != null ? immutable : rows;
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject Menu tab ImmutableList", error);
+            return rows;
         }
-        return updated;
+    }
+
+    /** Variant for Menu tab builders returning ArrayList directly. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static ArrayList injectMenuTabArrayList(List rows) {
+        try {
+            if (rows == null) return null;
+            if (rows.isEmpty()) return rows instanceof ArrayList ? (ArrayList) rows : new ArrayList(rows);
+            List updated = buildListWithMenuRow(rows);
+            if (updated == null) return rows instanceof ArrayList ? (ArrayList) rows : new ArrayList(rows);
+            return updated instanceof ArrayList ? (ArrayList) updated : new ArrayList(updated);
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject Menu tab ArrayList", error);
+            return rows instanceof ArrayList ? (ArrayList) rows : null;
+        }
     }
 
     /** Variant for Menu tab builders appending into com.google.common.collect.ImmutableList.Builder. */
@@ -372,6 +389,7 @@ public final class ScheduledMenuHook {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static List buildListWithMenuRow(List rows) {
+        if (rows == null || rows.isEmpty() || rows.size() > 40) return null;
         Context context = resolveContext();
         if (context == null) return null;
         ScheduledMessages.ensureInitialized(context);
@@ -451,13 +469,14 @@ public final class ScheduledMenuHook {
 
                 List updated = buildListWithMenuRow(sectionRows);
                 if (updated != null) {
-                    Object finalValue = listField.getType().getName().contains("ImmutableList")
-                        || value.getClass().getName().contains("ImmutableList")
-                        ? toImmutableList(updated)
-                        : updated;
-                    listField.set(section, finalValue);
-                    menuRowInjected = true;
-                    ensureLifecycleHooked(context);
+                    boolean fieldWantsImmutable = listField.getType().getName().contains("ImmutableList")
+                        || value.getClass().getName().contains("ImmutableList");
+                    Object finalValue = fieldWantsImmutable ? toImmutableList(updated) : updated;
+                    if (finalValue != null && listField.getType().isInstance(finalValue)) {
+                        listField.set(section, finalValue);
+                        menuRowInjected = true;
+                        ensureLifecycleHooked(context);
+                    }
                     return sections;
                 }
             }
@@ -469,12 +488,17 @@ public final class ScheduledMenuHook {
 
     @SuppressWarnings("rawtypes")
     public static List injectDrawerSectionsImmutable(List sections) {
-        List updated = injectDrawerSections(sections);
-        if (updated == null) return null;
-        if (!updated.getClass().getName().contains("ImmutableList")) {
-            return toImmutableList(updated);
+        try {
+            if (sections == null || sections.isEmpty()) return sections;
+            List updated = injectDrawerSections(sections);
+            if (updated == null) return sections;
+            if (updated.getClass().getName().contains("ImmutableList")) return updated;
+            List immutable = toImmutableList(updated);
+            return immutable != null ? immutable : sections;
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't inject side drawer ImmutableList", error);
+            return sections;
         }
-        return updated;
     }
 
     /** Handles row tap when Messenger routes Menu tab / Drawer clicks via SettingsFolderKey handler. */
@@ -737,6 +761,7 @@ public final class ScheduledMenuHook {
     }
 
     private static boolean isPointOnOurMenuRow(Activity activity, float rawX, float rawY) {
+        if (!menuRowInjected) return false;
         try {
             Window window = activity.getWindow();
             if (window == null) return false;
@@ -939,103 +964,11 @@ public final class ScheduledMenuHook {
 
     private static void extractLithoViewTexts(View view, int viewScreenTop, float rawY, List<String> out) {
         try {
+            String clsName = view.getClass().getName();
+            if (!clsName.contains("Litho")) return;
             invokeTextMethodIfPresent(view, "getTextList", out);
             invokeTextMethodIfPresent(view, "getText", out);
-
-            Class<?> cls = view.getClass();
-            for (int hop = 0; hop < 3 && cls != null && cls != ViewGroup.class && cls != View.class; hop++) {
-                for (Field f : cls.getDeclaredFields()) {
-                    if (Modifier.isStatic(f.getModifiers())) continue;
-                    // Scan all fields regardless of obfuscated R8/Redex field name (e.g. A00, A01)
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(view);
-                        extractTextFromMountHolder(val, viewScreenTop, rawY, out, 0);
-                    } catch (Throwable ignored) {}
-                }
-                cls = cls.getSuperclass();
-            }
         } catch (Throwable ignored) {}
-    }
-
-    private static void extractTextFromMountHolder(
-        Object obj,
-        int viewScreenTop,
-        float rawY,
-        List<String> out,
-        int depth
-    ) {
-        if (obj == null || depth > 2) return;
-        if (obj instanceof CharSequence) {
-            out.add(obj.toString());
-            return;
-        }
-        if (obj instanceof Layout) {
-            CharSequence lt = ((Layout) obj).getText();
-            if (lt != null) out.add(lt.toString());
-            return;
-        }
-        if (obj instanceof Drawable) {
-            Rect b = ((Drawable) obj).getBounds();
-            if (!b.isEmpty()) {
-                int absTop = viewScreenTop + b.top;
-                int absBottom = viewScreenTop + b.bottom;
-                if (rawY < absTop - 16f || rawY > absBottom + 16f) return;
-            }
-            invokeTextMethodIfPresent(obj, "getTextList", out);
-            invokeTextMethodIfPresent(obj, "getText", out);
-            for (Field f : obj.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers())) continue;
-                Class<?> ft = f.getType();
-                if (CharSequence.class.isAssignableFrom(ft) || Layout.class.isAssignableFrom(ft)) {
-                    try {
-                        f.setAccessible(true);
-                        extractTextFromMountHolder(f.get(obj), viewScreenTop, rawY, out, depth + 1);
-                    } catch (Throwable ignored) {}
-                }
-            }
-            return;
-        }
-        if (obj instanceof Object[]) {
-            for (Object item : (Object[]) obj) {
-                extractTextFromMountHolder(item, viewScreenTop, rawY, out, depth + 1);
-            }
-            return;
-        }
-        if (obj instanceof Collection) {
-            for (Object item : (Collection<?>) obj) {
-                extractTextFromMountHolder(item, viewScreenTop, rawY, out, depth + 1);
-            }
-            return;
-        }
-        // Handle SparseArray / SparseArrayCompat via size() + valueAt(int)
-        try {
-            Method sizeMethod = obj.getClass().getMethod("size");
-            Method valueAtMethod = obj.getClass().getMethod("valueAt", int.class);
-            Object sizeObj = sizeMethod.invoke(obj);
-            if (sizeObj instanceof Integer) {
-                int n = Math.min((Integer) sizeObj, 32);
-                for (int i = 0; i < n; i++) {
-                    extractTextFromMountHolder(valueAtMethod.invoke(obj, i), viewScreenTop, rawY, out, depth + 1);
-                }
-                return;
-            }
-        } catch (Throwable ignored) {}
-
-        // Handle MountItem wrapping mContent / mDrawable / CharSequence
-        String clsName = obj.getClass().getName();
-        if (clsName.contains("MountItem") || clsName.startsWith("com.facebook.litho.")) {
-            for (Field f : obj.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers())) continue;
-                try {
-                    f.setAccessible(true);
-                    Object v = f.get(obj);
-                    if (v instanceof Drawable || v instanceof CharSequence || v instanceof Layout) {
-                        extractTextFromMountHolder(v, viewScreenTop, rawY, out, depth + 1);
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
     }
 
     private static void invokeTextMethodIfPresent(Object target, String name, List<String> out) {
@@ -1104,9 +1037,29 @@ public final class ScheduledMenuHook {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
+    private static boolean looksLikeChatActionRows(List rows) {
+        if (rows == null || rows.isEmpty() || rows.size() > 35) return false;
+        for (Object item : rows) {
+            if (item == null) continue;
+            String name = item.getClass().getName();
+            if (name.contains("ThreadSummary")
+                || name.contains("Participant")
+                || name.contains("Contact")
+                || name.contains("InboxItem")
+                || name.contains("ThreadList")
+                || name.contains("Story")
+                || name.contains("User")
+                || name.contains("Message")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public static List injectChatLongPressList(Object target, List rows) {
         try {
-            if (rows == null) return null;
+            if (!looksLikeChatActionRows(rows)) return rows;
             Context context = resolveContext();
             if (context == null) return rows;
             ScheduledMessages.ensureInitialized(context);
@@ -1126,12 +1079,34 @@ public final class ScheduledMenuHook {
             } catch (UnsupportedOperationException immutable) {
                 ArrayList<Object> copy = new ArrayList<>(rows);
                 copy.add(place, row);
-                return rows.getClass().getName().contains("ImmutableList") ? toImmutableList(copy) : copy;
+                if (rows.getClass().getName().contains("ImmutableList")) {
+                    List imm = toImmutableList(copy);
+                    return imm != null ? imm : rows;
+                }
+                return copy;
             }
         } catch (Throwable error) {
             Log.w(ScheduledMessages.LOG_TAG, "Can't add chat long-press Schedule row", error);
             return rows;
         }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static ArrayList injectChatLongPressArrayList(Object target, List rows) {
+        try {
+            if (rows == null) return null;
+            List updated = injectChatLongPressList(target, rows);
+            if (updated instanceof ArrayList) return (ArrayList) updated;
+            return updated != null ? new ArrayList(updated) : (rows instanceof ArrayList ? (ArrayList) rows : null);
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't add chat long-press ArrayList row", error);
+            return rows instanceof ArrayList ? (ArrayList) rows : null;
+        }
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static ArrayList injectChatLongPressArrayListOnly(List rows) {
+        return injectChatLongPressArrayList(null, rows);
     }
 
     @SuppressWarnings("rawtypes")
@@ -1150,12 +1125,17 @@ public final class ScheduledMenuHook {
 
     @SuppressWarnings("rawtypes")
     public static List injectChatLongPressImmutableList(Object target, List rows) {
-        List updated = injectChatLongPressList(target, rows);
-        if (updated == null) return null;
-        if (!updated.getClass().getName().contains("ImmutableList")) {
-            return toImmutableList(updated);
+        try {
+            if (!looksLikeChatActionRows(rows)) return rows;
+            List updated = injectChatLongPressList(target, rows);
+            if (updated == null || updated == rows) return rows;
+            if (updated.getClass().getName().contains("ImmutableList")) return updated;
+            List imm = toImmutableList(updated);
+            return imm != null ? imm : rows;
+        } catch (Throwable error) {
+            Log.w(ScheduledMessages.LOG_TAG, "Can't add chat long-press ImmutableList row", error);
+            return rows;
         }
-        return updated;
     }
 
     public static void injectChatLongPressBuilder(Object target, Object builder) {
@@ -1175,6 +1155,7 @@ public final class ScheduledMenuHook {
                     }
                 }
             }
+            if (!looksLikeChatActionRows(current)) return;
             cacheLongPressedThread(context, target, current);
             Object row = buildOrCloneChatRow(target, current, context);
             if (row == null) return;
@@ -1288,7 +1269,7 @@ public final class ScheduledMenuHook {
                             args[i] = sample;
                         }
                     } else if ((pt == int.class || pt == Integer.class) && intIdReplaced == 0
-                        && sample instanceof Integer && ((Integer) sample) > 0) {
+                        && sample instanceof Integer && ((Integer) sample) > 0 && ((Integer) sample) < 10000) {
                         args[i] = ScheduledMessages.ROW_ID;
                         intIdReplaced++;
                     } else if (pt.isEnum()) {
@@ -1304,10 +1285,7 @@ public final class ScheduledMenuHook {
                 for (Field f : fields) {
                     if (Modifier.isStatic(f.getModifiers())) continue;
                     f.setAccessible(true);
-                    if (f.getType() == int.class && intIdReplaced == 0) {
-                        f.setInt(built, ScheduledMessages.ROW_ID);
-                        intIdReplaced++;
-                    } else if (isClickCallbackType(f.getType())) {
+                    if (isClickCallbackType(f.getType())) {
                         f.set(built, createSingleChatClickProxy(f.getType(), context, menuOwner));
                     }
                 }
@@ -1471,11 +1449,15 @@ public final class ScheduledMenuHook {
     private static boolean isOurMenuRow(Object row) {
         if (row == null) return false;
         if (OUR_ROWS.contains(row)) return true;
+        String clsName = row.getClass().getName();
+        if (clsName.startsWith("java.") || clsName.startsWith("android.")) return false;
         try {
             String singleTitle = extractSingleTitle(row);
             if (singleTitle != null && matchesOurMenuText(singleTitle)) return true;
             for (Field field : row.getClass().getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers())) continue;
+                Class<?> ft = field.getType();
+                if (ft != String.class && ft != int.class && ft != Integer.class && ft != long.class && ft != Long.class) continue;
                 field.setAccessible(true);
                 Object val = field.get(row);
                 if (MENU_ROW_MARKER.equals(val)) return true;
@@ -1493,22 +1475,30 @@ public final class ScheduledMenuHook {
 
     @SuppressWarnings("rawtypes")
     private static Object findAnchorRow(List rows, Context context) {
-        Object hushFallback = null;
+        if (rows == null || rows.isEmpty() || rows.size() > 40) return null;
         Object textFallback = null;
+        Object multiStringSettingsFallback = null;
         String ourLabel = ScheduledUi.menuRowLabel(context).toLowerCase();
         for (Object row : rows) {
             if (row == null) continue;
             if (isSettingsAnchorRow(row)) return row;
-            for (String s : collectRowStrings(row)) {
-                String lower = s.trim().toLowerCase();
-                if (lower.equals(ourLabel)) continue;
-                if (lower.contains("hush")) hushFallback = row;
-                if (lower.equals("settings") || lower.equals("cài đặt") || lower.equals("settings & privacy")) {
+            String singleTitle = extractSingleTitle(row);
+            if (singleTitle != null) {
+                String lower = singleTitle.trim().toLowerCase();
+                if (!lower.equals(ourLabel) && isSettingsText(lower)) {
                     textFallback = row;
+                }
+            } else if (multiStringSettingsFallback == null) {
+                for (String s : collectRowStrings(row)) {
+                    String lower = s.trim().toLowerCase();
+                    if (!lower.equals(ourLabel) && isSettingsText(lower)) {
+                        multiStringSettingsFallback = row;
+                        break;
+                    }
                 }
             }
         }
-        return hushFallback != null ? hushFallback : textFallback;
+        return textFallback != null ? textFallback : multiStringSettingsFallback;
     }
 
     private static Object findFolderKey(Object row, int depth) {
@@ -1612,13 +1602,20 @@ public final class ScheduledMenuHook {
 
     @SuppressWarnings("rawtypes")
     private static List toImmutableList(List source) {
+        if (source == null) return null;
+        for (Object item : source) {
+            // Guava ImmutableList throws NPE on null elements; abort safely so callers keep original list.
+            if (item == null) return null;
+        }
         try {
             Class<?> cls = Class.forName("com.google.common.collect.ImmutableList");
             Method copyOf = cls.getMethod("copyOf", Collection.class);
             Object res = copyOf.invoke(null, source);
-            if (res instanceof List) return (List) res;
+            if (res instanceof List && res.getClass().getName().contains("ImmutableList")) {
+                return (List) res;
+            }
         } catch (Throwable ignored) {}
-        return source;
+        return null;
     }
 
     private static Object[] extractBuilderElements(Object builder) {
@@ -1679,20 +1676,13 @@ public final class ScheduledMenuHook {
                         } else {
                             args[i] = sample;
                         }
-                    } else if ((pt == int.class || pt == Integer.class) && intIdReplaced == 0
-                        && sample instanceof Integer && ((Integer) sample) > 0) {
-                        args[i] = MENU_TAB_ROW_ID;
-                        intIdReplaced++;
-                    } else if ((pt == long.class || pt == Long.class) && longIdReplaced == 0
-                        && sample instanceof Long && ((Long) sample) > 0L) {
-                        args[i] = (long) MENU_TAB_ROW_ID;
-                        longIdReplaced++;
                     } else if (pt.isEnum()) {
                         Object iconEnum = lookupIconEnum(pt, "CALENDAR", "CLOCK");
                         args[i] = iconEnum != null ? iconEnum : sample;
                     } else if (isClickCallbackType(pt)) {
                         args[i] = createClickProxy(pt, context);
                     } else {
+                        // Preserve template's int/long resource IDs (NEVER overwrite with 0x43530002 -> avoids Resources$NotFoundException)
                         args[i] = sample != null ? sample : defaultPrimitive(pt);
                     }
                 }
@@ -1700,16 +1690,8 @@ public final class ScheduledMenuHook {
                 for (Field f : fields) {
                     if (Modifier.isStatic(f.getModifiers())) continue;
                     f.setAccessible(true);
-                    if (f.getType() == int.class && intIdReplaced == 0) {
-                        f.setInt(built, MENU_TAB_ROW_ID);
-                        intIdReplaced++;
-                    } else if (f.getType() == long.class && longIdReplaced == 0) {
-                        f.setLong(built, (long) MENU_TAB_ROW_ID);
-                        longIdReplaced++;
-                    } else if (isClickCallbackType(f.getType())) {
+                    if (isClickCallbackType(f.getType())) {
                         f.set(built, createClickProxy(f.getType(), context));
-                    } else if (f.getType() == Object.class && f.get(built) == null) {
-                        f.set(built, MENU_ROW_MARKER);
                     }
                 }
                 OUR_ROWS.add(built);
@@ -1783,15 +1765,21 @@ public final class ScheduledMenuHook {
             || name.contains("Style")
             || name.contains("Color")
             || name.contains("Drawable")
-            || name.contains("Image")) {
+            || name.contains("Image")
+            || name.contains("Provider")
+            || name.contains("Supplier")
+            || name.contains("Factory")
+            || name.contains("Lazy")
+            || name.contains("Comparator")
+            || name.contains("Mapper")) {
             return false;
         }
-        return name.contains("Function")
-            || name.contains("Listener")
+        return name.contains("OnClick")
+            || name.contains("ClickListener")
+            || name.contains("ActionListener")
             || name.contains("Callback")
-            || name.contains("Click")
-            || name.contains("Action")
-            || type.getDeclaredMethods().length == 1;
+            || name.equals("kotlin.jvm.functions.Function0")
+            || name.equals("kotlin.jvm.functions.Function1");
     }
 
     private static Object createClickProxy(Class<?> iface, Context context) {
@@ -1912,6 +1900,11 @@ public final class ScheduledMenuHook {
         if (type == float.class) return 0f;
         if (type == double.class) return 0d;
         if (type == char.class) return (char) 0;
+        if (type != null && "kotlin.Unit".equals(type.getName())) {
+            try {
+                return type.getField("INSTANCE").get(null);
+            } catch (Throwable ignored) {}
+        }
         return null;
     }
 }
