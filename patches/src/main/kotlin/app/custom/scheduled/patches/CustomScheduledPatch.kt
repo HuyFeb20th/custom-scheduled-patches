@@ -143,7 +143,7 @@ internal object MenuTabSettingsStringFallbackFingerprint : Fingerprint(
             method.implementation?.instructions?.any { insn ->
                 val ref = (insn as? ReferenceInstruction)?.reference?.toString() ?: return@any false
                 insn.opcode == Opcode.CONST_STRING &&
-                    (ref.equals(""Settings"", ignoreCase = true) || ref.equals(""settings"", ignoreCase = true))
+                    ref.trim('"').equals("Settings", ignoreCase = true)
             } == true
     }
 )
@@ -320,7 +320,8 @@ private fun paramRegCount(method: com.android.tools.smali.dexlib2.iface.Method):
     val isStatic = (method.accessFlags and 0x8) != 0
     var count = if (isStatic) 0 else 1
     for (t in method.parameterTypes) {
-        count += if (t == "J" || t == "D") 2 else 1
+        val ts = t.toString()
+        count += if (ts == "J" || ts == "D") 2 else 1
     }
     return count
 }
@@ -404,7 +405,7 @@ val customScheduledMessagesPatch = bytecodePatch(
                     regOffset += if (t == "J" || t == "D") 2 else 1
                 }
                 val listReg = "p$regOffset"
-                val insns = method.implementation?.instructions.orEmpty()
+                val insns = method.implementation?.instructions?.toList().orEmpty()
                 for (idx in insns.indices.reversed()) {
                     if (insns[idx].opcode == Opcode.RETURN_VOID) {
                         method.addInstruction(
@@ -420,7 +421,7 @@ val customScheduledMessagesPatch = bytecodePatch(
             val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
             if (patchedMenuMethods.add(key)) {
                 val isImmutable = method.returnType == "Lcom/google/common/collect/ImmutableList;"
-                val insns = method.implementation?.instructions.orEmpty()
+                val insns = method.implementation?.instructions?.toList().orEmpty()
                 for (idx in insns.indices.reversed()) {
                     val retInsn = insns[idx]
                     if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
@@ -455,7 +456,7 @@ val customScheduledMessagesPatch = bytecodePatch(
                         regOffset += if (t == "J" || t == "D") 2 else 1
                     }
                     val builderReg = "p$regOffset"
-                    val insns = method.implementation?.instructions.orEmpty()
+                    val insns = method.implementation?.instructions?.toList().orEmpty()
                     for (idx in insns.indices.reversed()) {
                         if (insns[idx].opcode == Opcode.RETURN_VOID) {
                             method.addInstruction(
@@ -470,7 +471,7 @@ val customScheduledMessagesPatch = bytecodePatch(
 
         if (patchedMenuMethods.isEmpty()) {
             MenuTabSettingsStringFallbackFingerprint.methodOrNull?.let { method ->
-                val insns = method.implementation?.instructions.orEmpty()
+                val insns = method.implementation?.instructions?.toList().orEmpty()
                 if (method.returnType == "V") {
                     val isStatic = (method.accessFlags and 0x8) != 0
                     val listIndex = method.parameterTypes.indexOfFirst { it == "Ljava/util/List;" || it == "Ljava/util/ArrayList;" }
@@ -521,24 +522,29 @@ val customScheduledMessagesPatch = bytecodePatch(
             val pCount = paramRegCount(method)
             if (regs >= pCount + 1) {
                 val isStatic = (method.accessFlags and 0x8) != 0
-                val firstArgReg = if (isStatic) "p0" else "p1"
-                val secondArgReg = if (isStatic && method.parameterTypes.size >= 2) {
-                    "p1"
-                } else if (!isStatic && method.parameterTypes.size >= 2) {
-                    "p2"
-                } else {
-                    firstArgReg
+                val objRegs = mutableListOf<String>()
+                var regOffset = if (isStatic) 0 else 1
+                for (t in method.parameterTypes) {
+                    val ts = t.toString()
+                    if (ts.startsWith("L") || ts.startsWith("[")) {
+                        objRegs.add("p$regOffset")
+                    }
+                    regOffset += if (ts == "J" || ts == "D") 2 else 1
                 }
-                method.addInstructions(
-                    0,
-                    """
-                        invoke-static {$firstArgReg, $secondArgReg}, $EXT_PKG/ScheduledMenuHook;->handleMenuClickArgs(Ljava/lang/Object;Ljava/lang/Object;)Z
-                        move-result v0
-                        if-eqz v0, :custom_sched_menu_click_continue
-                        return-void
-                        :custom_sched_menu_click_continue
-                    """.trimIndent()
-                )
+                if (objRegs.isNotEmpty()) {
+                    val firstArgReg = objRegs[0]
+                    val secondArgReg = objRegs.getOrElse(1) { firstArgReg }
+                    method.addInstructions(
+                        0,
+                        """
+                            invoke-static {$firstArgReg, $secondArgReg}, $EXT_PKG/ScheduledMenuHook;->handleMenuClickArgs(Ljava/lang/Object;Ljava/lang/Object;)Z
+                            move-result v0
+                            if-eqz v0, :custom_sched_menu_click_continue
+                            return-void
+                            :custom_sched_menu_click_continue
+                        """.trimIndent()
+                    )
+                }
             }
         }
 
@@ -547,7 +553,7 @@ val customScheduledMessagesPatch = bytecodePatch(
             val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
             if (patchedMenuMethods.add(key)) {
                 val isImmutable = method.returnType == "Lcom/google/common/collect/ImmutableList;"
-                val insns = method.implementation?.instructions.orEmpty()
+                val insns = method.implementation?.instructions?.toList().orEmpty()
                 for (idx in insns.indices.reversed()) {
                     val retInsn = insns[idx]
                     if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
@@ -581,7 +587,7 @@ val customScheduledMessagesPatch = bytecodePatch(
                     regOffset += if (t == "J" || t == "D") 2 else 1
                 }
                 val paramReg = "p$regOffset"
-                val insns = method.implementation?.instructions.orEmpty()
+                val insns = method.implementation?.instructions?.toList().orEmpty()
                 for (idx in insns.indices.reversed()) {
                     if (insns[idx].opcode == Opcode.RETURN_VOID) {
                         method.addInstruction(
