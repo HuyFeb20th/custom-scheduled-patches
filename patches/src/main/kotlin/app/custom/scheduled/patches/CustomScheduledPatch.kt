@@ -67,7 +67,7 @@ internal object ChatContextMenuBuildFingerprint : Fingerprint(
     strings = listOf("CALENDAR", "CLOCK"),
     returnType = "V",
     custom = { method, classDef ->
-        classDef.type.startsWith("Lcom/facebook/messaging/") &&
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
             method.parameterTypes.any { it == "Ljava/util/ArrayList;" }
     }
 )
@@ -80,7 +80,7 @@ internal object ChatContextMenuTapFingerprint : Fingerprint(
     parameters = listOf("Landroid/view/View;"),
     strings = listOf("thread_key"),
     custom = { _, classDef ->
-        classDef.type.startsWith("Lcom/facebook/messaging/")
+        classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")
     }
 )
 
@@ -149,13 +149,14 @@ internal object MenuTabSettingsStringFallbackFingerprint : Fingerprint(
 )
 
 /**
- * Matches Messenger's Menu tab / Drawer row click handler switching on SettingsFolderKey.
+ * Matches Messenger's Menu tab / Drawer row click handler switching on SettingsFolderKey (void return).
  */
 internal object MenuRowClickFingerprint : Fingerprint(
     returnType = "V",
     custom = { method, classDef ->
         (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
-            method.parameterTypes.size in 1..3 &&
+            method.name != "<init>" &&
+            method.parameterTypes.size in 1..4 &&
             method.parameterTypes.none {
                 it == "Ljava/util/List;" ||
                     it == "Ljava/util/ArrayList;" ||
@@ -169,6 +170,48 @@ internal object MenuRowClickFingerprint : Fingerprint(
                 insn.opcode == Opcode.INSTANCE_OF ||
                     insn.opcode == Opcode.CHECK_CAST ||
                     (insn as? ReferenceInstruction)?.reference?.toString()?.contains("equals") == true
+            } == true
+    }
+)
+
+/**
+ * Matches Kotlin Function / Litho @OnEvent Menu click handlers returning Object (Unit) and switching on SettingsFolderKey.
+ */
+internal object MenuRowClickObjectFingerprint : Fingerprint(
+    returnType = "Ljava/lang/Object;",
+    custom = { method, classDef ->
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            method.name != "<init>" &&
+            method.parameterTypes.size in 0..4 &&
+            method.parameterTypes.none {
+                it == "Ljava/util/List;" ||
+                    it == "Ljava/util/ArrayList;" ||
+                    it == "Lcom/google/common/collect/ImmutableList;" ||
+                    it == "Lcom/google/common/collect/ImmutableList\$Builder;"
+            } &&
+            method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
+            } == true &&
+            method.implementation?.instructions?.any { insn ->
+                insn.opcode == Opcode.INSTANCE_OF ||
+                    insn.opcode == Opcode.CHECK_CAST ||
+                    (insn as? ReferenceInstruction)?.reference?.toString()?.contains("equals") == true
+            } == true
+    }
+)
+
+/**
+ * Matches 0-arg click lambdas (Runnable / Function0) referencing SettingsFolderKey on instance state.
+ */
+internal object MenuRowClickZeroArgFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf(),
+    custom = { method, classDef ->
+        (classDef.type.startsWith("Lcom/facebook/messaging/") || classDef.type.startsWith("LX/")) &&
+            (method.accessFlags and 0x8) == 0 &&
+            method.name != "<init>" &&
+            method.implementation?.instructions?.any { insn ->
+                (insn as? ReferenceInstruction)?.reference?.toString()?.contains("SettingsFolderKey") == true
             } == true
     }
 )
@@ -517,7 +560,15 @@ val customScheduledMessagesPatch = bytecodePatch(
         }
 
         // 2b. Intercept row tap if Messenger dispatches Menu tab clicks via SettingsFolderKey handler
-        MenuRowClickFingerprint.methodOrNull?.let { method ->
+        val patchedClickMethods = mutableSetOf<String>()
+
+        listOf(
+            MenuRowClickFingerprint.methodOrNull,
+            MenuRowClickZeroArgFingerprint.methodOrNull
+        ).forEach { method ->
+            if (method == null) return@forEach
+            val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
+            if (!patchedClickMethods.add(key)) return@forEach
             val regs = method.implementation?.registerCount ?: 0
             val pCount = paramRegCount(method)
             if (regs >= pCount + 1) {
@@ -531,19 +582,56 @@ val customScheduledMessagesPatch = bytecodePatch(
                     }
                     regOffset += if (ts == "J" || ts == "D") 2 else 1
                 }
-                if (objRegs.isNotEmpty()) {
-                    val firstArgReg = objRegs[0]
-                    val secondArgReg = objRegs.getOrElse(1) { firstArgReg }
+                val selfReg = if (isStatic) objRegs.firstOrNull() else "p0"
+                val firstArgReg = objRegs.getOrElse(0) { selfReg }
+                val secondArgReg = objRegs.getOrElse(1) { firstArgReg }
+                if (selfReg != null && firstArgReg != null && secondArgReg != null) {
                     method.addInstructions(
                         0,
                         """
-                            invoke-static {$firstArgReg, $secondArgReg}, $EXT_PKG/ScheduledMenuHook;->handleMenuClickArgs(Ljava/lang/Object;Ljava/lang/Object;)Z
+                            invoke-static {$selfReg, $firstArgReg, $secondArgReg}, $EXT_PKG/ScheduledMenuHook;->handleMenuClickThisAndArgs(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z
                             move-result v0
                             if-eqz v0, :custom_sched_menu_click_continue
                             return-void
                             :custom_sched_menu_click_continue
                         """.trimIndent()
                     )
+                }
+            }
+        }
+
+        MenuRowClickObjectFingerprint.methodOrNull?.let { method ->
+            val key = "${method.definingClass}->${method.name}(${method.parameterTypes.joinToString("")})${method.returnType}"
+            if (patchedClickMethods.add(key)) {
+                val regs = method.implementation?.registerCount ?: 0
+                val pCount = paramRegCount(method)
+                if (regs >= pCount + 1) {
+                    val isStatic = (method.accessFlags and 0x8) != 0
+                    val objRegs = mutableListOf<String>()
+                    var regOffset = if (isStatic) 0 else 1
+                    for (t in method.parameterTypes) {
+                        val ts = t.toString()
+                        if (ts.startsWith("L") || ts.startsWith("[")) {
+                            objRegs.add("p$regOffset")
+                        }
+                        regOffset += if (ts == "J" || ts == "D") 2 else 1
+                    }
+                    val selfReg = if (isStatic) objRegs.firstOrNull() else "p0"
+                    val firstArgReg = objRegs.getOrElse(0) { selfReg }
+                    val secondArgReg = objRegs.getOrElse(1) { firstArgReg }
+                    if (selfReg != null && firstArgReg != null && secondArgReg != null) {
+                        method.addInstructions(
+                            0,
+                            """
+                                invoke-static {$selfReg, $firstArgReg, $secondArgReg}, $EXT_PKG/ScheduledMenuHook;->handleMenuClickThisAndArgs(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z
+                                move-result v0
+                                if-eqz v0, :custom_sched_menu_obj_continue
+                                const/4 v0, 0x0
+                                return-object v0
+                                :custom_sched_menu_obj_continue
+                            """.trimIndent()
+                        )
+                    }
                 }
             }
         }
