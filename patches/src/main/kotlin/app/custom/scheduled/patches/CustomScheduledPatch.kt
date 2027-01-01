@@ -669,6 +669,9 @@ val customScheduledMessagesPatch = bytecodePatch(
 
         fun hookMenuVoid(method: MutableMethod) {
             if (!patchedMenuMethods.add(methodKey(method))) return
+            val regs = method.implementation?.registerCount ?: 0
+            val pBase = regs - paramRegCount(method)
+            if (pBase < 0) return
             val isStatic = (method.accessFlags and 0x8) != 0
             val listIndex = method.parameterTypes.indexOfFirst { it == "Ljava/util/List;" || it == "Ljava/util/ArrayList;" }
             if (listIndex < 0) return
@@ -678,12 +681,13 @@ val customScheduledMessagesPatch = bytecodePatch(
                 regOffset += if (t == "J" || t == "D") 2 else 1
             }
             val listReg = "p$regOffset"
+            val invokeOp = if (pBase + regOffset > 15) "invoke-static/range {$listReg .. $listReg}" else "invoke-static {$listReg}"
             val insns = method.implementation?.instructions?.toList().orEmpty()
             for (idx in insns.indices.reversed()) {
                 if (insns[idx].opcode == Opcode.RETURN_VOID) {
                     method.addInstruction(
                         idx,
-                        "invoke-static {$listReg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabRow(Ljava/util/List;)V"
+                        "$invokeOp, $EXT_PKG/ScheduledMenuHook;->injectMenuTabRow(Ljava/util/List;)V"
                     )
                 }
             }
@@ -697,15 +701,17 @@ val customScheduledMessagesPatch = bytecodePatch(
                 val retInsn = insns[idx]
                 if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
                     val reg = retInsn.registerA
+                    if (reg > 255) continue
+                    val invokeOp = if (reg > 15) "invoke-static/range {v$reg .. v$reg}" else "invoke-static {v$reg}"
                     val hookBody = if (isImmutable) {
                         """
-                            invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook->$immHookName(Ljava/util/List;)Ljava/util/List;
+                            $invokeOp, $EXT_PKG/ScheduledMenuHook;->$immHookName(Ljava/util/List;)Ljava/util/List;
                             move-result-object v$reg
                             check-cast v$reg, Lcom/google/common/collect/ImmutableList;
                         """.trimIndent()
                     } else {
                         """
-                            invoke-static {v$reg}, $EXT_PKG/ScheduledMenuHook->$hookName(Ljava/util/List;)Ljava/util/List;
+                            $invokeOp, $EXT_PKG/ScheduledMenuHook;->$hookName(Ljava/util/List;)Ljava/util/List;
                             move-result-object v$reg
                         """.trimIndent()
                     }
@@ -716,6 +722,9 @@ val customScheduledMessagesPatch = bytecodePatch(
 
         fun hookMenuBuilder(method: MutableMethod) {
             if (!patchedMenuMethods.add(methodKey(method))) return
+            val regs = method.implementation?.registerCount ?: 0
+            val pBase = regs - paramRegCount(method)
+            if (pBase < 0) return
             val isStatic = (method.accessFlags and 0x8) != 0
             val builderIndex = method.parameterTypes.indexOfFirst { it == "Lcom/google/common/collect/ImmutableList\$Builder;" }
             if (builderIndex < 0) return
@@ -725,12 +734,13 @@ val customScheduledMessagesPatch = bytecodePatch(
                 regOffset += if (t == "J" || t == "D") 2 else 1
             }
             val builderReg = "p$regOffset"
+            val invokeOp = if (pBase + regOffset > 15) "invoke-static/range {$builderReg .. $builderReg}" else "invoke-static {$builderReg}"
             val insns = method.implementation?.instructions?.toList().orEmpty()
             for (idx in insns.indices.reversed()) {
                 if (insns[idx].opcode == Opcode.RETURN_VOID) {
                     method.addInstruction(
                         idx,
-                        "invoke-static {$builderReg}, $EXT_PKG/ScheduledMenuHook;->injectMenuTabBuilder(Ljava/lang/Object;)V"
+                        "$invokeOp, $EXT_PKG/ScheduledMenuHook;->injectMenuTabBuilder(Ljava/lang/Object;)V"
                     )
                 }
             }
@@ -813,6 +823,9 @@ val customScheduledMessagesPatch = bytecodePatch(
             val firstArgReg = objRegs.getOrElse(0) { selfReg }
             val secondArgReg = objRegs.getOrElse(1) { firstArgReg }
             if (selfReg == null || firstArgReg == null || secondArgReg == null) return
+            val pBase = regs - pCount
+            fun pAbs(reg: String): Int = pBase + reg.removePrefix("p").toInt()
+            if (pAbs(selfReg) > 15 || pAbs(firstArgReg) > 15 || pAbs(secondArgReg) > 15) return
             val suffix = when (retMode) {
                 "Z" -> "const/4 v0, 0x1\nreturn v0\n:custom_sched_menu_bool_continue"
                 "Ljava/lang/Object;" -> "const/4 v0, 0x0\nreturn-object v0\n:custom_sched_menu_obj_continue"
@@ -899,6 +912,9 @@ val customScheduledMessagesPatch = bytecodePatch(
 
         fun hookChatMenuList(method: MutableMethod) {
             if (!patchedChatMenus.add(methodKey(method))) return
+            val regs = method.implementation?.registerCount ?: 0
+            val pBase = regs - paramRegCount(method)
+            if (pBase < 0) return
             val isStatic = (method.accessFlags and 0x8) != 0
             val insns = method.implementation?.instructions?.toList().orEmpty()
             if (method.returnType == "V") {
@@ -909,6 +925,9 @@ val customScheduledMessagesPatch = bytecodePatch(
                     val t = method.parameterTypes[i]
                     regOffset += if (t == "J" || t == "D") 2 else 1
                 }
+                val listAbs = pBase + regOffset
+                val selfAbs = if (isStatic) listAbs else pBase
+                if (selfAbs > 15 || listAbs > 15) return
                 val listReg = "p$regOffset"
                 val selfReg = if (isStatic) listReg else "p0"
                 for (idx in insns.indices.reversed()) {
@@ -926,6 +945,8 @@ val customScheduledMessagesPatch = bytecodePatch(
                     val retInsn = insns[idx]
                     if (retInsn.opcode == Opcode.RETURN_OBJECT && retInsn is OneRegisterInstruction) {
                         val reg = retInsn.registerA
+                        val ownerAbs = if (isStatic) reg else pBase
+                        if (reg > 15 || ownerAbs > 15) continue
                         val ownerArg = selfReg ?: "v$reg"
                         val hookBody = if (isImmutable) {
                             """
@@ -947,6 +968,9 @@ val customScheduledMessagesPatch = bytecodePatch(
 
         fun hookChatMenuBuilder(method: MutableMethod) {
             if (!patchedChatMenus.add(methodKey(method))) return
+            val regs = method.implementation?.registerCount ?: 0
+            val pBase = regs - paramRegCount(method)
+            if (pBase < 0) return
             val isStatic = (method.accessFlags and 0x8) != 0
             val builderIndex = method.parameterTypes.indexOfFirst { it == "Lcom/google/common/collect/ImmutableList\$Builder;" }
             if (builderIndex < 0) return
@@ -955,6 +979,9 @@ val customScheduledMessagesPatch = bytecodePatch(
                 val t = method.parameterTypes[i]
                 regOffset += if (t == "J" || t == "D") 2 else 1
             }
+            val builderAbs = pBase + regOffset
+            val selfAbs = if (isStatic) builderAbs else pBase
+            if (selfAbs > 15 || builderAbs > 15) return
             val builderReg = "p$regOffset"
             val selfReg = if (isStatic) builderReg else "p0"
             val insns = method.implementation?.instructions?.toList().orEmpty()
@@ -1018,6 +1045,9 @@ val customScheduledMessagesPatch = bytecodePatch(
             val selfReg = if (isStatic) objRegs.firstOrNull() else "p0"
             val firstArgReg = objRegs.getOrElse(0) { selfReg }
             if (selfReg == null || firstArgReg == null) return
+            val pBase = regs - pCount
+            fun pAbs(reg: String): Int = pBase + reg.removePrefix("p").toInt()
+            if (pAbs(selfReg) > 15 || pAbs(firstArgReg) > 15) return
             method.addInstructions(
                 0,
                 """
@@ -1049,25 +1079,35 @@ val customScheduledMessagesPatch = bytecodePatch(
 
         // 6. Initialize storage & re-arm alarm off the main thread on Messenger Application.onCreate
         MessengerApplicationCreateFingerprint.methodOrNull?.let { method ->
-            method.addInstruction(
-                0,
-                "invoke-static {p0}, $EXT_PKG/ScheduledMenuHook;->onApplicationCreated(Landroid/app/Application;)V"
-            )
+            val regs = method.implementation?.registerCount ?: 0
+            val pBase = regs - paramRegCount(method)
+            if (pBase >= 0) {
+                val invokeOp = if (pBase > 15) "invoke-static/range {p0 .. p0}" else "invoke-static {p0}"
+                method.addInstruction(
+                    0,
+                    "$invokeOp, $EXT_PKG/ScheduledMenuHook;->onApplicationCreated(Landroid/app/Application;)V"
+                )
+            }
         }
 
         // 7. Root Mount fallback: allow starting ScheduledActivity via NeueAboutPreferenceActivity
         // using OUR distinct extra "app.custom.scheduled.screen" = "custom_scheduled"
         ComponentFactoryActivityFingerprint.methodOrNull?.let { method ->
-            method.addInstructions(
-                0,
-                """
-                    invoke-static {p2, p3}, $EXT_PKG/ScheduledMenuHook;->activityForHost(Ljava/lang/String;Landroid/content/Intent;)Landroid/app/Activity;
-                    move-result-object v0
-                    if-eqz v0, :custom_sched_stock_act
-                    return-object v0
-                    :custom_sched_stock_act
-                """.trimIndent()
-            )
+            val regs = method.implementation?.registerCount ?: 0
+            val pCount = paramRegCount(method)
+            val pBase = regs - pCount
+            if (regs >= pCount + 1 && pBase + 3 <= 15) {
+                method.addInstructions(
+                    0,
+                    """
+                        invoke-static {p2, p3}, $EXT_PKG/ScheduledMenuHook;->activityForHost(Ljava/lang/String;Landroid/content/Intent;)Landroid/app/Activity;
+                        move-result-object v0
+                        if-eqz v0, :custom_sched_stock_act
+                        return-object v0
+                        :custom_sched_stock_act
+                    """.trimIndent()
+                )
+            }
         }
     }
 }
